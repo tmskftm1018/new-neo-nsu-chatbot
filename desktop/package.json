@@ -1,0 +1,35 @@
+{
+  "name": "new-neo-nsu-chatbot",
+  "productName": "New Neo 남서울대 챗봇",
+  "version": "0.1.3",
+  "private": true,
+  "description": "남서울대학교 공식 자료를 찾아 근거와 함께 확인하는 AI 에이전트",
+  "type": "module",
+  "main": "build/local-server.mjs",
+  "scripts": {
+    "build": "tsc --noEmit && vite build && node build.mjs",
+    "start": "npm run local",
+    "local": "npm run build && node build/local-server.mjs --open",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test"
+  },
+  "dependencies": {
+    "cheerio": "^1.1.2",
+    "ipaddr.js": "^2.2.0",
+    "pdfjs-dist": "6.5.438",
+    "tesseract.js": "^7.0.0",
+    "unpdf": "^1.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/kor": "^1.0.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "0.28.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.0"
+  }
+}

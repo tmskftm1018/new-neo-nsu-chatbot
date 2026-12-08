@@ -1,0 +1,61 @@
+import { z } from "zod";
+import { excludedDomains } from "../../lib/source-policy.ts";
+import { SYSTEM_PROMPT } from "./prompts.ts";
+
+export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+export const hitSchema = z.object({ url: z.string().max(2048), title: z.string().max(300).default("") });
+export type Hit = z.infer<typeof hitSchema>;
+export type Providers = {
+  ask<T>(prompt: string, schema: z.ZodType<T, unknown>, signal: AbortSignal, tokens?: number): Promise<T>;
+  search(query: string, signal: AbortSignal): Promise<Hit[]>;
+};
+
+export class AppError extends Error {}
+
+function statusError(service: string, status: number) {
+  if ([429, 432, 433, 434].includes(status)) return new AppError(`${service} 사용 한도에 도달했어요. 한도가 다시 열리면 시도해 주세요.`);
+  if ([401, 403].includes(status)) return new AppError(`${service} API 키와 프로젝트 설정을 확인해 주세요.`);
+  if (status >= 500) return new AppError(`${service}가 일시적으로 응답하지 않아요. 잠시 후 다시 시도해 주세요.`);
+  if (status === 404 && service === "Gemini") return new AppError("설정한 Gemini 모델을 찾을 수 없어요. 모델 이름을 확인해 주세요.");
+  return new AppError(`${service} 요청이 처리되지 않았어요. API 설정을 확인해 주세요.`);
+}
+
+async function providerRequest(url: string, headers: Record<string, string>, body: unknown, signal: AbortSignal, service: string) {
+  let response: Response;
+  try {
+    response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(40_000)]) });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new AppError(`${service}에 연결할 수 없어요. 인터넷 연결을 확인해 주세요.`);
+  }
+  if (!response.ok) throw statusError(service, response.status);
+  return response.json();
+}
+
+export function createProviders(settings: { gemini: string; tavily: string; model: string }): Providers {
+  return {
+    async ask<T>(prompt: string, schema: z.ZodType<T, unknown>, signal: AbortSignal, tokens = 2_200) {
+      const data = await providerRequest(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`, { "x-goog-api-key": settings.gemini }, {
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json", maxOutputTokens: tokens, temperature: 0.2 },
+      }, signal, "Gemini");
+      const parts: Array<{ text?: string; thought?: boolean }> = data?.candidates?.[0]?.content?.parts ?? [];
+      try {
+        const result = schema.safeParse(JSON.parse(parts.filter(part => !part.thought).map(part => part.text ?? "").join("")));
+        if (result.success) return result.data;
+      } catch { /* Report invalid output consistently. */ }
+      throw new AppError("AI 응답 형식을 확인할 수 없어서 이번 조사를 중단했어요.");
+    },
+    async search(query, signal) {
+      const data = await providerRequest("https://api.tavily.com/search", { Authorization: `Bearer ${settings.tavily}` }, {
+        query, search_depth: "basic", max_results: 10, include_answer: false, include_raw_content: false, auto_parameters: false, exclude_domains: excludedDomains,
+      }, signal, "Tavily");
+      if (!Array.isArray(data?.results)) return [];
+      return data.results.flatMap((item: unknown) => {
+        const found = hitSchema.safeParse(item);
+        return found.success ? [found.data] : [];
+      });
+    },
+  };
+}
