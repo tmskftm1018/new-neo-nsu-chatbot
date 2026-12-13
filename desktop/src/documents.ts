@@ -1,8 +1,14 @@
+import type { Investigation } from "./investigation.ts";
+import { sourceOf,uniqueChunks,rerankChunks } from "./context-chunks.ts";
+import { coverAspects } from "./question-plan.ts";
+import { rankPassages } from "./retrieval.ts";
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { IncomingMessage } from "node:http";
-import { Worker } from "node:worker_threads";
+import { runDocumentWorker } from "./document-runner.ts";
+import { workStudyApplicationTitle } from "./work-study-scope.ts";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,16 +19,25 @@ import { load, loadBuffer } from "cheerio";
 import ipaddr from "ipaddr.js";
 import { safeWebUrl, normalized } from "../../lib/verification.ts";
 import { campusSourceTier as sourceTier } from "./campus-source-policy.ts";
-import type { Evidence, EvidenceRef } from "./contracts.ts";
-import type { AdmissionOnlineDates, AdmissionOnlineRow } from "./admission-schedule.ts";
+import type { Evidence, EvidenceRef, PdfOcrField } from "./contracts.ts";
+import type { AdmissionDocumentDate, AdmissionDocumentRow, AdmissionOnlineDates, AdmissionOnlineRow, AdmissionSelectionDate,
+  AdmissionSelectionRow, AdmissionTable } from "./admission-schedule.ts";
+import type { HangulIssue, HangulText } from "./hangul-text.ts";
+import { isStructuredFile } from "./notice-attachment-result.ts";
 
 const MB = 1024 * 1024;
 const MAX_PDF = 8 * MB;
 const publicPolicy = { maxBytes: MAX_PDF, mime: "text/html,application/pdf,text/plain,*/*" };
 const brief = (text: string) => text.replace(/\s+/g, " ").trim();
 const isPdf = (bytes: Buffer) => bytes.subarray(0, 5).toString() === "%PDF-";
-const attachmentFile = /\.(?:pdf|hwp[x]?|docx|pptx)(?:[?#\s)]|$)/i;
+const attachmentFile = /\.(?:pdf|hwp[x]?|docx|xlsx)(?:[?#\s)]|$)/i;
 const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const workerDirectory = new URL(import.meta.url.endsWith(".ts") ? "../build/" : "./", import.meta.url);
+export const documentWorkers = {
+  pdf: new URL("pdf-worker.mjs", workerDirectory),
+  hangul: new URL("hangul-worker.mjs", workerDirectory),
+  image: new URL("campus-ocr-worker.mjs", workerDirectory),
+};
 
 function imageType(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(pngHeader)) return "image/png";
@@ -31,14 +46,17 @@ function imageType(bytes: Buffer) {
   return undefined;
 }
 
-export type Passage = { id: string; title: string; text: string; url?: string; publisherUrl?: string; fileName?: string; page?: number; externalPdf?: boolean; kind: Evidence["kind"]; extraction?: Evidence["extraction"]; ocrDeadlineLines?: string[]; postedAt?: string; modifiedAt?: string; board?: string; admissionOnlineDates?: AdmissionOnlineDates };
+export type Passage = { tableRows?: {header:string;text:string}[]; tableHeader?:string; id: string; title: string; text: string; url?: string; publisherUrl?: string; fileName?: string; page?: number;
+  locator?: string; externalPdf?: boolean; kind: Evidence["kind"]; extraction?: Evidence["extraction"]; ocrDeadlineLines?: string[];
+  pdfOcrField?: PdfOcrField; postedAt?: string; modifiedAt?: string; board?: string; admissionOnlineDates?: AdmissionOnlineDates;
+  admissionDocumentDate?: AdmissionDocumentDate; admissionSelectionDate?: AdmissionSelectionDate };
 export type DocLink = { id: string; kind: "page"; url: string; label: string; publisherUrl: string };
 export type Bundle = {
   url: string; title: string; passages: Passage[]; links: DocLink[]; notices: string[];
-  admissionPdfUrl?: string; pdfPageCount?: number; pdfReadIssue?: "limit" | "decode-failed";
+  admissionPdfUrl?: string; pdfFieldScanSkipped?: boolean; pdfPageCount?: number; pdfScannedPages?: number; pdfReadIssue?: "limit" | "decode-failed"; hangulReadIssue?: HangulIssue;
 };
 export type Reader = {
-  read(url: string, title: string, signal: AbortSignal): Promise<Bundle | null>;
+  read(url: string, title: string, signal: AbortSignal, permit?: (address: string) => boolean, pdfTextOnly?: boolean): Promise<Bundle | null>;
   localPdf(name: string, data: ArrayBuffer, signal: AbortSignal): Promise<Passage[]>;
   image(url: string, signal: AbortSignal, maxBytes?: number): Promise<string | undefined>;
 };
@@ -70,10 +88,11 @@ async function startRequest(url: URL, signal: AbortSignal, mime: string) {
   });
 }
 
-async function readPublic(address: string, signal: AbortSignal, policy = publicPolicy) {
+async function readPublic(address: string, signal: AbortSignal, policy = publicPolicy, permit?: (address: string) => boolean) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
   let url = publicUrl(address);
   for (let count = 0; url && count < 4; count++) {
+    if (permit && !permit(url.href)) return null;
     const response = await startRequest(url, deadline, policy.mime);
     const status = response.statusCode ?? 0;
     if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
@@ -112,32 +131,25 @@ export async function publicHtml(address: string, signal: AbortSignal) {
 function fileName(url: string, label: string, disposition: string) {
   const encoded = /(filename\*=UTF-8''([^;]+)|filename="([^"\r\n]+)"|filename=([^;\r\n]+))/i.exec(disposition);
   const path = new URL(url).pathname.split("/").at(-1) ?? "";
-  const name = encoded?.[2] || encoded?.[3] || encoded?.[4] || (/\.pdf$/i.test(path) ? path : label || "첨부 문서.pdf");
+  const name = encoded?.[2] || encoded?.[3] || encoded?.[4] || (/\.(?:pdf|hwpx?|docx|xlsx)$/i.test(path) ? path : label || "첨부 문서.pdf");
   try { return decodeURIComponent(name).replace(/[\/\\]/g, "_").slice(0, 180); }
   catch { return name.slice(0, 180); }
 }
 
-type PdfText = { pages: string[]; pageCount?: number; limited?: boolean };
+type PdfPageText = { page: number; text: string; ocr?: boolean; pdfOcrField?: PdfOcrField; admissionOnlineRow?: AdmissionOnlineRow;
+  admissionDocumentRow?: AdmissionDocumentRow; admissionSelectionRow?: AdmissionSelectionRow };
+type PdfText = { pages: PdfPageText[]; pageCount?: number; scannedPages?: number; limited?: boolean };
 
-async function pdfPages(bytes: Uint8Array, signal: AbortSignal): Promise<PdfText> {
+async function pdfPages(bytes: Uint8Array, signal: AbortSignal, textOnly = false): Promise<PdfText> {
   const input = Uint8Array.from(bytes).buffer;
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
   deadline.throwIfAborted();
-  const worker = new Worker(new URL("./pdf-worker.mjs", import.meta.url), { workerData: input, transferList: [input], resourceLimits: { maxOldGenerationSizeMb: 128 } });
-  try {
-    return await new Promise((resolve, reject) => {
-      const aborted = () => reject(deadline.reason);
-      deadline.addEventListener("abort", aborted, { once: true });
-      worker.once("message", (message: PdfText) => { deadline.removeEventListener("abort", aborted); resolve(message); });
-      worker.once("error", reject);
-      worker.once("exit", (code) => { if (code !== 0) reject(new Error("PDF worker stopped")); });
-    });
-  } finally {
-    await worker.terminate();
-  }
+  return runDocumentWorker<PdfText>(documentWorkers.pdf, {
+    workerData: textOnly ? { textOnly: input } : input, transferList: [input], resourceLimits: { maxOldGenerationSizeMb: 192 }
+  }, deadline);
 }
 
-export async function readAdmissionsPdf(address: string, title: string, publisherUrl: string, pages: number[], signal: AbortSignal, schedulePage?: number) {
+export async function readAdmissionsPdf(address: string, title: string, publisherUrl: string, pages: number[], signal: AbortSignal, admissionTable?: AdmissionTable) {
   const url = publicUrl(address);
   if (!url || url.origin !== "https://www.namseoul.net" || url.pathname !== "/file/pdfDown.pdf") return [];
   const selected = [...new Set(pages)].filter(page => Number.isSafeInteger(page) && page > 0 && page <= 180).slice(0, 12);
@@ -162,22 +174,10 @@ export async function readAdmissionsPdf(address: string, title: string, publishe
       },
     }), createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal: deadline });
     deadline.throwIfAborted();
-    const worker = new Worker(new URL("./pdf-worker.mjs", import.meta.url), {
-      workerData: { file, length, pages: selected, schedulePage }, resourceLimits: { maxOldGenerationSizeMb: 192 },
-    });
-    try {
-      const result = await new Promise<{ page: number; text: string; ocr?: boolean; admissionOnlineRow?: AdmissionOnlineRow }[]>((resolve, reject) => {
-        const cancel = () => reject(deadline.reason);
-        deadline.addEventListener("abort", cancel, { once: true });
-        worker.once("message", ({ pages }) => { deadline.removeEventListener("abort", cancel); resolve(pages); });
-        worker.once("error", reject);
-        worker.once("exit", code => { if (code) reject(new Error("PDF worker stopped")); });
-      });
-      return result.flatMap(({ page, text, ocr, admissionOnlineRow }) => splitPassages(text, {
-        title, url: url.href, publisherUrl, fileName: title + ".pdf", page, kind: "official", externalPdf: true,
-        extraction: ocr ? "ocr" : undefined, admissionOnlineDates: admissionOnlineRow?.dates,
-      }));
-    } finally { await worker.terminate(); }
+    const result = await runDocumentWorker<PdfText>(documentWorkers.pdf, {
+      workerData: { file, length, pages: selected, admissionTable }, resourceLimits: { maxOldGenerationSizeMb: 192 }
+    }, deadline);
+    return pdfPassages(result.pages, { title, url: url.href, publisherUrl, fileName: title + ".pdf", kind: "official", externalPdf: true });
   } catch { signal.throwIfAborted(); return []; }
   finally {
     await unlink(file).catch(() => undefined);
@@ -185,40 +185,122 @@ export async function readAdmissionsPdf(address: string, title: string, publishe
   }
 }
 
-function splitPassages(value: string, data: Omit<Passage, "id" | "text">) {
+// Prefer full sentences/list rows and retain overlap for a split table or qualifier.
+// Page/locator boundaries are never crossed. Preserve an exact substring for citation.
+export function splitPassages(value: string, data: Omit<Passage, "id" | "text">) {
   const text = brief(value);
-  if (!text) return [];
   const passages: Passage[] = [];
-  for (let offset = 0; offset < Math.min(text.length, 30_000); offset += 1040) {
-    passages.push({ ...data, id: "", text: text.slice(offset, offset + 1250) });
-    if (offset + 1250 >= text.length) break;
+  const max = 1250;
+  let offset = 0;
+  while (offset < text.length && passages.length < 64) {
+    let end = Math.min(text.length, offset + max);
+    if (end < text.length) {
+      const tail = text.slice(offset + 840, end);
+      const boundary = [...tail.matchAll(/[.!?。]\s+|\s+(?=[•※■▶◆□○●]|\d{1,2}[.)]\s)/g)].at(-1);
+      const cut = boundary ? boundary.index + boundary[0].length : tail.lastIndexOf(" ");
+      if (cut > 0) end = offset + 840 + cut;
+      if (/[\uD800-\uDBFF]/.test(text[end-1])) end--;
+    }
+    passages.push({ ...data, id: "", text: text.slice(offset,end).trim() });
+    if (end === text.length) break;
+    const overlap = text.slice(end - 240, end - 145);
+    const index = overlap.search(/(?<=[.!?])\s|\s(?=[•※■▶◆□○●])/);
+    offset = end - 240 + (index < 0 ? 30 : index + 1);
+    if (/[\uDC00-\uDFFF]/.test(text[offset])) offset--;
   }
   return passages;
 }
 
 export function userPassages(text: string, title: string) { return splitPassages(text, { title, kind: "user" }); }
 
-export async function recognizeOfficialImage(reader: Reader, imageUrl: string, publisherUrl: string, title: string, fileName: string, signal: AbortSignal) {
+function pdfPassages(pages: PdfPageText[], source: Omit<Passage, "id" | "text">) {
+  return pages.flatMap(({ page, text, ocr, pdfOcrField, admissionOnlineRow, admissionDocumentRow, admissionSelectionRow }) => splitPassages(text, {
+    ...source, page, extraction: ocr ? "ocr" : undefined, pdfOcrField, admissionOnlineDates: admissionOnlineRow?.dates,
+    admissionDocumentDate: admissionDocumentRow?.date,
+    admissionSelectionDate: admissionSelectionRow?.date,
+  }));
+}
+
+async function readStructured(bytes: Buffer, signal: AbortSignal, name: string): Promise<HangulText> {
+  const timeout = AbortSignal.timeout(10_000);
+  const deadline = AbortSignal.any([signal, timeout]);
+  deadline.throwIfAborted();
+  const input = Uint8Array.from(bytes);
+  return runDocumentWorker<HangulText>(documentWorkers.hangul, {
+    workerData: {input, type: name.match(/\.(docx|xlsx)(?:$|[?#\s)])/i)?.[1].toLowerCase()}, transferList: [input.buffer], resourceLimits: { maxOldGenerationSizeMb: 160 },
+  }, deadline).catch((): HangulText => {
+    signal.throwIfAborted();
+    return { blocks: [], issue: timeout.aborted ? "limit" : "unavailable" };
+  });
+}
+
+async function appendStructured(bundle: Bundle, file: { url: string; bytes: Buffer }, name: string, kind: Evidence["kind"], signal: AbortSignal, publisherUrl?: string) {
+  if (/^\s*(?:<!doctype\s+html|<html\b|<script\b)/i.test(file.bytes.subarray(0,256).toString("utf8").replace(/^\uFEFF/, ""))) {
+    bundle.notices.push(name + " · 학교가 첨부 파일 대신 안내 화면을 반환했어요. 게시글에서 첨부를 직접 확인해 주세요.");
+    return "unavailable" as const;
+  }
+  const { blocks, issue } = await readStructured(file.bytes, signal, name);
+  bundle.passages.push(...blocks.flatMap(({ text, locator }) =>
+    splitPassages(text, { title: bundle.title, url: file.url, publisherUrl, fileName: name, kind, locator })));
+  if (!blocks.length || issue) {
+    const message = issue === "protected" ? "보호된 문서라 본문을 읽지 못했어요. 게시글의 첨부파일을 확인해 주세요." : issue === "limit" ? "일부 내용을 읽지 못했어요." : "문서 본문 미확인";
+    bundle.notices.push(name + " · " + message);
+  }
+  return issue;
+}
+
+// Per-notice only. NSU can serve the same image inline and as a separate attachment.
+export type ImageReadings = Map<string, { text: string; confirmed: string[] }>;
+export async function recognizeOfficialImage(reader: Reader, imageUrl: string, publisherUrl: string, title: string, fileName: string, signal: AbortSignal, readings?: ImageReadings) {
+  const checkStudentApplication = workStudyApplicationTitle(title);
   const checkDeadlines = /연장/.test(title);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(checkDeadlines ? 22_000 : 13_000)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(checkDeadlines || checkStudentApplication ? 22_000 : 13_000)]);
   const image = await reader.image(imageUrl, deadline, 3 * MB);
   const encoded = image?.match(/^data:image\/(?:jpeg|png|webp);base64,([a-z\d+/=]+)$/i)?.[1];
   if (!encoded) return [];
   deadline.throwIfAborted();
-  const worker = new Worker(new URL("./campus-ocr-worker.mjs", import.meta.url), {
-    workerData: { bytes: Buffer.from(encoded, "base64"), checkDeadlines }, resourceLimits: { maxOldGenerationSizeMb: 192 },
-  });
-  try {
-    const { text, confirmed } = await new Promise<{ text: string; confirmed: string[] }>((resolve, reject) => {
-      const cancel = () => reject(deadline.reason);
-      deadline.addEventListener("abort", cancel, { once: true });
-      worker.once("message", message => { deadline.removeEventListener("abort", cancel); resolve(message); });
-      worker.once("error", reject);
-      worker.once("exit", () => reject(new Error("OCR worker stopped")));
-    });
-    return splitPassages(text, { title, fileName, url: imageUrl, publisherUrl, kind: "official", extraction: "ocr" })
+  const bytes = Buffer.from(encoded, "base64");
+  const key = createHash("sha256").update(bytes).digest("hex");
+  const passages = ({text, confirmed}: {text:string; confirmed:string[]}) =>
+    splitPassages(text, { title, fileName, url: imageUrl, publisherUrl, kind: "official", extraction: "ocr" })
       .map(passage => ({ ...passage, ocrDeadlineLines: confirmed.filter(line => passage.text.includes(line)) }));
-  } finally { await worker.terminate(); }
+  const cached = readings?.get(key);
+  if (cached) return passages(cached);
+  const result = await runDocumentWorker<{ text:string; confirmed:string[] }>(documentWorkers.image, {
+    workerData: { bytes, checkDeadlines, checkStudentApplication }, resourceLimits: { maxOldGenerationSizeMb: 192 }
+  },deadline);
+  if (result.text) readings?.set(key, result);
+  return passages(result);
+}
+
+export function shouldReadPoster(bundle: Bundle) {
+  const caption = bundle.passages.map(p => p.text).join(" ").trim();
+  return caption.length <= 120 || (caption.length <= 480 && /포스터|이미지|그림|아래\s*참[고조]/.test(caption));
+}
+
+// Keep the header separately from each exact, contiguous HTML row. Do not
+// guess column positions for spans or turn non-adjacent cells into a quote.
+function rememberTables($: ReturnType<typeof load>,passages:Passage[]) {
+  let budget=96;
+  for (const table of $("table").toArray().slice(0,20)) {
+    const el=$(table);
+    if(!budget || el.find("table,[rowspan],[colspan]").length) continue;
+    const rows=el.find("tr").toArray();
+    if(rows.length<2) continue;
+    const first=$(rows[0]).children("th,td");
+    if(first.length<2 || first.length>12 || !$(rows[0]).find("th").length) continue;
+    const header=first.toArray().map(cell=>brief($(cell).text())).join(" | ").slice(0,160);
+    for(const r of rows.slice(1,97)){
+      if(!budget || $(r).children("th,td").length!==first.length) continue;
+      const text=brief($(r).text());
+      if(text.length<4 || text.length>440) continue;
+      const parent=passages.find(p=>p.text.includes(text));
+      if(parent) {
+        (parent.tableRows??=[]).push({header,text});
+        budget--;
+      }
+    }
+  }
 }
 
 export function officialBody(html: string, title: string, url: string): Bundle {
@@ -234,23 +316,31 @@ export function officialBody(html: string, title: string, url: string): Bundle {
   $("p, li, td, th, div, br, h1, h2, h3, h4, dt, dd").prepend(" ");
   const body = brief($("body").text());
   const passages = body ? splitPassages(body, { title, url, kind: "official" }) : [];
+  rememberTables($,passages);
   return { title, url, passages, links, notices: [] };
 }
 
 export const reader: Reader = {
-  async read(address, label, signal) {
+  async read(address, label, signal, permit, pdfTextOnly) {
     try {
-      const main = await readPublic(address, signal);
+      const main = await readPublic(address, signal, publicPolicy, permit);
       if (!main) return null;
       const kind = sourceTier(main.url) === "institutional" ? "official" : "source";
       const bundle: Bundle = { title: label || new URL(main.url).hostname, url: main.url, links: [], passages: [], notices: [] };
       if (isPdf(main.bytes)) {
         const name = fileName(main.url, label, main.disposition);
-        const { pages, pageCount, limited } = await pdfPages(main.bytes, signal);
+        const { pages, pageCount, scannedPages, limited } = await pdfPages(main.bytes, signal, pdfTextOnly);
         bundle.pdfPageCount = pageCount;
+        bundle.pdfScannedPages = scannedPages;
+        if(pdfTextOnly && scannedPages) bundle.pdfFieldScanSkipped=true;
         bundle.pdfReadIssue = limited ? "limit" : pageCount === undefined ? "decode-failed" : undefined;
-        bundle.passages = pages.flatMap((text, i) => splitPassages(text, { title: bundle.title, url: main.url, kind, fileName: name, page: i + 1 }));
+        bundle.passages = pdfPassages(pages, { title: bundle.title, url: main.url, kind, fileName: name });
         if (!bundle.passages.length) bundle.notices.push(`${name} · 본문 미확인`);
+        return bundle;
+      }
+      const name = fileName(main.url, label, main.disposition);
+      if (isStructuredFile(name) || isStructuredFile(label)) {
+        bundle.hangulReadIssue = await appendStructured(bundle, main, isStructuredFile(label) ? label : name, kind, signal);
         return bundle;
       }
       if (!/html|text|xhtml/i.test(main.type)) return null;
@@ -259,11 +349,15 @@ export const reader: Reader = {
       const documentTitle = [$("meta[property='og:title']").attr("content"), $("title").first().text(), $("h1").first().text()]
         .map(value => brief(value ?? "")).find(Boolean)?.slice(0, 200);
       bundle.title = documentTitle ?? bundle.title;
-      const root = $("main, article, [role=main], #contents, #content, .board-view, .board_view").filter((_, element) => $(element).text().trim().length > 160).first();
+      // Some service sites put an unrelated department directory before the
+      // actual article. Prefer the named article container even if it is short.
+      const article = $("#userSub, #contentUser .sub_layout_user, .board-view, .board_view").filter((_, element) => $(element).text().trim().length > 20).first();
+      const root = article.length ? article : $("main, article, [role=main], #contents, #content, .board-view, .board_view").filter((_, element) => $(element).text().trim().length > 160).first();
       const body = root.length ? root : $("body");
       body.find("p,li,td,th,div,section,h1,h2,h3,dt,dd,br").prepend(" ");
       const content = { title: bundle.title, url: main.url, kind } as const;
       bundle.passages = splitPassages(`${documentTitle ?? ""} ${body.text()}`, content);
+      rememberTables($,bundle.passages);
       if (root.length) bundle.passages.push(...splitPassages($("footer").text(), content));
       const seen = new Set<string>();
       const attachments: { url: string; label: string; score: number }[] = [];
@@ -279,20 +373,28 @@ export const reader: Reader = {
         const labelIsPdf = /\.pdf(?:[\s)]|$)/i.test(caption);
         const pathIsPdf = /\.pdf$/i.test(link.pathname);
         const downloadTarget = /(?:^|\/)(?:download|filedown|filedownload)(?:[./]|$)/i.test(link.pathname) || /(?:mode|action|command)=download|(?:attachNo|fileDown)=/i.test(link.search);
-        const score = (labelIsPdf || pathIsPdf ? 8 : 0) + (downloadTarget || $(anchor).attr("download") !== undefined ? 4 : 0) + (attachmentFile.test(caption) ? 1 : 0);
-        if (score >= 4) attachments.push({ url: link.href, label: caption, score });
+        const score = (labelIsPdf || pathIsPdf || isStructuredFile(caption) || isStructuredFile(link.pathname) ? 8 : 0) + (downloadTarget || $(anchor).attr("download") !== undefined ? 4 : 0) + (attachmentFile.test(caption) ? 1 : 0);
+        if (score >= 4 && (!permit || permit(link.href))) attachments.push({ url: link.href, label: caption, score });
         if (caption) bundle.links.push({ id: "", kind: "page", url: link.href, label: caption.slice(0, 170), publisherUrl: main.url });
       }
-      for (const attachment of attachments.sort((a, b) => b.score - a.score).slice(0, 3)) {
+      for (const attachment of attachments.sort((a, b) => b.score - a.score).slice(0, permit ? 1 : 3)) {
         try {
-          const file = await readPublic(attachment.url, signal);
+          const file = await readPublic(attachment.url, signal, publicPolicy, permit);
+          const attachmentKind = file && sourceTier(file.url) === "institutional" ? kind : "source";
+          if (file && !isPdf(file.bytes)) {
+            const name = fileName(file.url, attachment.label, file.disposition);
+            if (isStructuredFile(name)) {
+              await appendStructured(bundle, file, name, attachmentKind, signal, main.url);
+              continue;
+            }
+          }
           if (!file || !isPdf(file.bytes)) {
             if (/첨부|붙임|요강|attachment|\.hwp[x]?(?:\s|$)|\.pdf(?:\s|$)/i.test(`${attachment.label} ${attachment.url}`)) bundle.notices.push(`${attachment.label || "첨부 자료"} · 본문 미확인`);
             continue;
           }
           const name = fileName(file.url, attachment.label, file.disposition);
           const { pages } = await pdfPages(file.bytes, signal);
-          const passages = pages.flatMap((text, i) => splitPassages(text, { title: bundle.title, url: file.url, publisherUrl: main.url, kind, fileName: name, page: i + 1 }));
+          const passages = pdfPassages(pages, { title: bundle.title, url: file.url, publisherUrl: main.url, kind: attachmentKind, fileName: name });
           bundle.passages.push(...passages);
           if (!passages.length) bundle.notices.push(`${name} · 본문 미확인`);
         } catch { signal.throwIfAborted(); bundle.notices.push(`${attachment.label || "첨부 자료"} · 본문 미확인`); }
@@ -303,7 +405,7 @@ export const reader: Reader = {
   async localPdf(name, data, signal) {
     if (!isPdf(Buffer.from(data))) return [];
     const { pages } = await pdfPages(new Uint8Array(data), signal);
-    return pages.flatMap((text, i) => splitPassages(text, { title: name, fileName: name, page: i + 1, kind: "user" }));
+    return pdfPassages(pages, { title: name, fileName: name, kind: "user" });
   },
   async image(url, signal, maxBytes = 1_200_000) {
     try {
@@ -316,19 +418,28 @@ export const reader: Reader = {
 };
 
 export function selectContext(bundles: Bundle[], extra: Passage[], terms: string, limit = 20, additionalTerms = "신청 대상 마감 접수 기간 자격 개인 참가 제출 주최 주관 공고 application deadline eligibility") {
-  const keywords = [...new Set(normalized(terms + " " + additionalTerms).match(/[\p{L}\p{N}]{2,}/gu) ?? [])].slice(0, 55);
-  const ranked = (passages: Passage[]) => passages.map(passage => {
-    const text = normalized(passage.text);
-    const score = keywords.reduce((sum, keyword) => sum + Number(text.includes(keyword)), 0);
-    return { passage, score };
-  }).sort((a, b) => b.score - a.score).map(row => row.passage);
-  const perBundle = Math.max(2, Math.floor((limit - Math.min(4, extra.length)) / Math.max(1, bundles.length)));
-  const chosen = bundles.flatMap(bundle => {
-    const pages = ranked(bundle.passages);
-    const anchor = bundle.passages.find(passage => !passage.fileName);
-    return [...new Set([...(anchor ? [anchor] : []), ...pages])].slice(0, perBundle);
-  }).slice(0, limit - Math.min(4, extra.length)).concat(ranked(extra).slice(0, 4));
-  const passages = new Map(chosen.map((passage, i) => [`p${i + 1}`, { ...passage, id: `p${i + 1}` }]));
+  const local = rankPassages(extra,terms,additionalTerms).slice(0,Math.min(4,limit));
+  const unique = uniqueChunks(bundles.flatMap(b=>b.passages));
+  const chosen = coverAspects(rankPassages(unique,terms,additionalTerms),terms,limit-local.length).concat(local);
+  return asContext(bundles,chosen);
+}
+
+export async function researchContext(bundles:Bundle[],extra:Passage[],terms:string,limit:number,hints:string,run?:Investigation) {
+  const local = rankPassages(extra,terms,hints).slice(0,Math.min(4,limit));
+  const chunks=uniqueChunks(bundles.flatMap(b=>b.passages));
+  const ranked=await rerankChunks(chunks,terms,hints,run?.semantic);
+  const chosen=coverAspects(ranked,terms,limit-local.length).concat(local);
+  if(run) run.stats.passages=chosen.length;
+  return asContext(bundles,chosen);
+}
+
+function asContext(bundles:Bundle[],chosen:Passage[]) {
+  const passages = new Map(chosen.map((passage, i) => {
+    const copy = { ...passage, id: "p" + (i+1) };
+    const parent = sourceOf.get(passage);
+    if (parent) sourceOf.set(copy,parent);
+    return [copy.id, copy] as const;
+  }));
   const links = new Map(bundles.flatMap(bundle => bundle.links.filter(link => /신청|접수|지원|등록|모집|공고|apply|register|submission/i.test(link.label)).slice(0, 20)).map((link, i) => [`l${i + 1}`, { ...link, id: `l${i + 1}` }]));
   const data = { passages: [...passages.values()], links: [...links.values()].map(({ id, label, kind, publisherUrl }) => ({ id, label, kind, publisherUrl })) };
   return { data, passages, links };
@@ -347,6 +458,32 @@ export function checkRef(ref: EvidenceRef | null | undefined, passages: Map<stri
     if (!original) return undefined;
     quote = original;
   }
-  const { title, url, page, fileName, publisherUrl, kind, extraction, externalPdf, postedAt, modifiedAt } = passage;
-  return { title, url, page, fileName, publisherUrl, kind, extraction, externalPdf, postedAt, modifiedAt, quote, translation: ref.translation || undefined };
+  // Reject citations cut mid-word, before a negation or before a range qualifier.
+  const fragment = normalized(quote);
+  const local = normalized(passage.text).indexOf(fragment);
+  if (!fragment || local < 0) return undefined;
+  // Inspect the text immediately outside the selected slice too. Parent
+  // passages are never attached to the serialized model prompt.
+  const parent = sourceOf.get(passage);
+  const body = normalized(parent?.text ?? passage.text);
+  const start = parent ? normalized(parent.text.slice(0,parent.offset)).length : 0;
+  const base = body.indexOf(normalized(passage.text),start);
+  if (base < 0) return undefined;
+  const offset = base + local;
+  const before = body.slice(0,offset);
+  const after = body.slice(offset + fragment.length);
+  if (/(?:불|미|비)$/.test(before) && /^(?:가능|인정|포함|대상|해당|허용)/.test(fragment)) return undefined;
+  if (/^(?:무료|유료|필수|의무|면제|자동|가능|대상|인정)$/.test(fragment.split(/\s/).at(-1)!) &&
+      /^(?:가|이|는|은)?\s*(?:아님|아니|아닙|제외|불가|하지\s*않)/.test(after)) return undefined;
+  if (/^(?:\d)/.test(fragment) && /(?:최소|최대|미만|초과)\s*$/.test(before)) return undefined;
+  if (/\d$/.test(fragment) && /^(?:[.,:]\d|만\s*원|천\s*원|억\s*원|%)/.test(after)) return undefined;
+  if (/^\d/.test(fragment) && /\d[.,:]$/.test(before)) return undefined;
+  if (/^\s*(?:할\s*수\s*없|되지\s*않|인\s*경우에만|에\s*한(?:함|해)|만\s*(?:신청|해당|가능)|[~∼～]\s*(?:20)?\d)/.test(after)) return undefined;
+  if (/^\s*(?:하지\s*않|하지\s*못|아님|불가|제외|금지|이상|이하|미만|초과|[~∼～]\s*\d)/.test(after) ||
+    (/\d$/.test(fragment) && /^\d/.test(after)) ||
+    (/^\d/.test(fragment) && /\d$/.test(body.slice(0,offset))) ||
+    (fragment.startsWith("가능") && body[offset-1]==="불")) return undefined;
+  const { title, url, page, fileName, locator, publisherUrl, kind, extraction, externalPdf, postedAt, modifiedAt, pdfOcrField } = passage;
+  return { title, url, page, fileName, locator, publisherUrl, kind, extraction, externalPdf, postedAt, modifiedAt,
+    pdfOcrField: quote === passage.text ? pdfOcrField : undefined, quote, translation: ref.translation || undefined };
 }

@@ -30,3 +30,14 @@ nsu-menu-*.json
 *.hwpx
 *.docx
 Thumbs.db
+models/
+*.onnx
+nsu-*.json
+*.sqlite*
+*.traineddata*
+quota-*.json
+interrupted-*.json
+profile/
+search/
+compare/
+plain/

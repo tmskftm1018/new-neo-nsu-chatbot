@@ -8,6 +8,7 @@ import { createActions } from "./actions.ts";
 import { serveAsset } from "./assets.ts";
 import { createStore } from "./store.ts";
 import { windowsSecrets } from "./windows-secrets.ts";
+import { replyToAction, sendJson } from "./http-api.ts";
 
 const port = Number(process.env.CONTEXTLENS_LOCAL_PORT ?? "48721");
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid ContextLens local port.");
@@ -17,7 +18,6 @@ const userData = process.env.CONTEXTLENS_LOCAL_PROFILE || join(process.env.APPDA
 const sessionToken = randomBytes(32).toString("base64url");
 const cookieName = "contextlens-local";
 const assetEntry = "/index.html";
-const payloadLimit = 12 * 1024 * 1024;
 const health = { application: "ContextLens local" };
 const store = createStore(userData, windowsSecrets);
 const actions = createActions(store, userData);
@@ -29,35 +29,6 @@ function authorized(request: IncomingMessage) {
   const value = Buffer.from(token);
   const expected = Buffer.from(sessionToken);
   return value.length === expected.length && timingSafeEqual(value, expected);
-}
-
-function sendJson(response: ServerResponse, code: number, value: unknown) {
-  response.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-  response.end(JSON.stringify(value));
-}
-
-async function inputOf(request: IncomingMessage) {
-  if (request.headers["content-type"] !== "application/json" || Number(request.headers["content-length"]) > payloadLimit) throw new Error("Bad request type");
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const part of request as AsyncIterable<Buffer>) {
-    size += part.length;
-    if (size > payloadLimit) throw new Error("Request too large");
-    chunks.push(part);
-  }
-  const input: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  if (!Array.isArray(input) || input.length > 2) throw new Error("Bad arguments");
-  return input;
-}
-
-function decodeNoticeAttachment(input: unknown[]) {
-  const value = input[0];
-  if (!value || typeof value !== "object" || !("attachment" in value) || !value.attachment) return;
-  const attachment = value.attachment;
-  if (typeof attachment !== "object" || !("bytes" in attachment) || typeof attachment.bytes !== "string") throw new Error("Bad attachment");
-  const data = Buffer.from(attachment.bytes, "base64");
-  if (data.byteLength > 8 * 1024 * 1024) throw new Error("Attachment too large");
-  attachment.bytes = Uint8Array.from(data).buffer;
 }
 
 async function respond(request: IncomingMessage, response: ServerResponse) {
@@ -76,16 +47,7 @@ async function respond(request: IncomingMessage, response: ServerResponse) {
     return;
   }
   if (request.method !== "POST" || !url.pathname.startsWith("/api/") || !authorized(request)) { response.writeHead(403).end(); return; }
-  const action = url.pathname.slice(5);
-  try {
-    const input = await inputOf(request);
-    if (action === "notice") decodeNoticeAttachment(input);
-    const outcome = await actions.invoke(action, input);
-    if (outcome.ok && outcome.value instanceof Uint8Array) {
-      response.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-      response.end(outcome.value);
-    } else sendJson(response, 200, outcome);
-  } catch { sendJson(response, 400, { ok: false, message: "입력 내용과 파일 크기를 확인해 주세요." }); }
+  await replyToAction(request, response, url.pathname.slice(5), actions.invoke);
 }
 
 function launchWindow() {

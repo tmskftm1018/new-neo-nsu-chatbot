@@ -1,3 +1,11 @@
+import { titleMatches } from "./semantic-search.ts";
+import { titleText } from "./vector-format.ts";
+import { alternateTopic, gapScore, gapsFor } from "./investigation.ts";
+import type { Investigation } from "./investigation.ts";
+import { AppError } from "./providers.ts";
+import { needsMore, planQuestion, questionFocus } from "./question-plan.ts";
+import { extendBodyIndex, readBodyIndex } from "./body-index.ts";
+import { bodyKeys, bodyMatcher, imageKeys } from "./retrieval.ts";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -10,17 +18,33 @@ import { academicTerm } from "./academic-notices.ts";
 import { relatedDepartments } from "./nsu-departments.ts";
 import { htmlBoards, htmlBoardUrl, htmlNoticeLocation, listHtmlNotices, readHtmlNotice } from "./campus-html-boards.ts";
 import type { HtmlBoard } from "./campus-html-boards.ts";
+import { isStructuredFile } from "./notice-attachment-result.ts";
 
 type Board = (typeof nsuBoards)[number] | HtmlBoard;
 type Listing = {
   boardId: number; checkedAt: string; total: number | null; entries: NsuEntry[];
   missing: number | null; incomplete: boolean; pages: number;
+  outsideNumbering?: number; lastAttemptFailed?: boolean;
   restricted?: number; untitled?: number; deleted?: number;
 };
-type Detail = { fetchedAt: string; modified: string; document?: NsuDocument };
-type Catalog = { listings: Listing[]; details: Record<string, Detail> };
-type RecentPost = { title: string; url: string; posted: string; bodyRead: boolean; bundle?: Bundle };
-type CampusAnswer = { bundles: Bundle[]; note?: string; recentPosts?: RecentPost[] };
+type Detail = { textOnlyScans?: number; fetchedAt: string; modified: string; document?: NsuDocument };
+type Catalog = { keywords?: Record<string,{modified:string; text:string; ocr?:string}>; listings: Listing[]; details: Record<string, Detail> };
+export type RecentPost = { title: string; url: string; posted: string; bodyRead: boolean; bundle?: Bundle };
+type CampusAnswer = { more?:boolean; bundles: Bundle[]; note?: string; recentPosts?: RecentPost[] };
+type SearchOptions = {
+  boardIds?: readonly number[];
+  keyword?: string;
+  accepts?: (entry: NsuEntry, indexedBodyHit?:boolean, semanticHit?:boolean) => boolean;
+  exclude?: ReadonlySet<string>;
+  listCandidates?: boolean;
+  // Scope a public-service question against all candidate titles before opening attachments.
+  methodOnly?: boolean;
+  narrowTitles?: (entries:NsuEntry[]) => ((entry:NsuEntry)=>boolean) | undefined;
+  // For resolvers that only use the newest eligible period, select it before OCR.
+  periodOrder?: (entry: NsuEntry) => number;
+  intent?: string;
+  run?: Investigation;
+};
 type Source = {
   list: (boards: readonly Board[], page: number, signal: AbortSignal, keyword?: string) => ReturnType<typeof listNsuNotices>;
   read: (board: Board, id: number, reader: Reader, signal: AbortSignal, entry?: NsuEntry) => Promise<NsuDocument>;
@@ -39,10 +63,30 @@ const source: Source = {
 };
 const campusBoards: readonly Board[] = [...htmlBoards, ...nsuBoards];
 const freshFor = 10 * 60_000;
+const revalidatedFor = 24 * 60 * 60_000;
+
+// Reuse expensive OCR/PDF results only after seeing the same public CMS
+// revision in the current response. HTML board dates are often only day-precise.
+function reusableVersion(board:Board, row:NsuEntry, doc:NsuDocument){
+  const previous=doc.entry;
+  const deferred=doc.attachmentResults?.filter(f=>f.state==="fields-deferred").length??0;
+  return !isHtmlBoard(board) && /\d{2}:\d{2}:\d{2}/.test(row.modified) &&
+    row.id===previous.id && row.boardId===previous.boardId && row.title===previous.title &&
+    row.posted===previous.posted && row.modified===previous.modified &&
+    (row.attachments===undefined || row.attachments===doc.attachments) &&
+    !doc.retryAttachments && doc.attachments===doc.attachmentsRead+deferred && doc.bundle.passages.length>0 &&
+    !doc.bundle.notices.some(n=>/미확인|못했|실패/.test(n));
+}
 const keyOf = (row: { boardId: number; id: number }) => row.boardId + ":" + row.id;
 const boardById = new Map(campusBoards.map(board => [board.id, board]));
+function entryUrl(entry: NsuEntry) {
+  const board = boardById.get(entry.boardId)!;
+  return entry.linkedNotice ?? (isHtmlBoard(board) ? htmlBoardUrl(board, entry.id) : boardUrl(board, entry.id));
+}
+const newest = (a: NsuEntry, b: NsuEntry) =>
+  b.posted.localeCompare(a.posted) || b.modified.localeCompare(a.modified) || b.id - a.id;
 const empty = (): Catalog => ({ listings: [], details: {} });
-const ignored = new Set(["남서울대학교", "남서울대", "공지", "공지사항", "공고", "최근", "최신", "교내", "일반공지", "학술공지",
+const ignored = new Set(["남서울대학교", "남서울대", "학교", "공지", "공지사항", "공고", "최근", "최신", "교내", "일반공지", "학술공지",
   "게시판", "일반게시판", "학과소식", "학사공지",
   "찾아줘", "알려줘", "보여줘", "에요", "인가요", "어떻게", "언제", "학년도", "학기", "일정", "기간", "이번", "목록"]);
 const compact = (text: string) => normalized(text).replace(/[^\p{L}\p{N}]/gu, "");
@@ -100,12 +144,15 @@ export async function scanBoard(board: Board, signal: AbortSignal, list = source
   for (const reason of excluded.values()) counts[reason]++;
   return {
     boardId: board.id, checkedAt: new Date().toISOString(), total, entries: [...entries.values()].filter(entry => !excluded.has(entry.id)),
+    outsideNumbering: [...entries.values()].filter(row => !excluded.has(row.id) && !normalIds.has(row.id)).length,
     pages, missing, incomplete: incomplete || missing !== 0, ...counts,
   };
 }
 
 function recentEnough(detail: Detail | undefined, entry: NsuEntry, period: number) {
-  return detail?.modified === entry.modified && Date.now() - Date.parse(detail.fetchedAt) < period;
+  return detail?.modified === entry.modified && Date.now() - Date.parse(detail.fetchedAt) < period &&
+    !detail.document?.attachmentResults?.some(file => (file.state === "unsupported" && isStructuredFile(file.name)) ||
+      (file.pdfPageCount && file.scannedPages === undefined && file.state !== "limit" && (file.pagesRead ?? 0) < file.pdfPageCount));
 }
 
 function extractTerms(query: string) {
@@ -149,7 +196,8 @@ function noticeScope(query: string, scopeQuestion = query) {
   if (departmentCategory) scopeTerms.push(...(departmentCategory === "news" ? ["학과", "소식"] : ["학사"]));
   if (/일반\s*게시판/.test(scopeQuestion)) scopeTerms.push("일반");
   const terms = extractTerms(query).filter(term => !scopeTerms.includes(compact(term)));
-  const recent = (locations.length > 0 || asksAdmissionBoard || asksLibraryBoard) && !terms.length && /공지|공고|게시판|소식|최신|최근/.test(query);
+  const recent = !terms.length && /공지|공고|게시판|소식/.test(query) &&
+    (locations.length > 0 || asksAdmissionBoard || asksLibraryBoard || /최신|최근/.test(query));
   const namedCmsBoards = nsuBoards.filter(board => locations.some(location =>
     (board.host === location.hostname && (board.path ?? "/") === location.pathname) ||
     board.alternate?.host === location.hostname,
@@ -161,14 +209,22 @@ function noticeScope(query: string, scopeQuestion = query) {
       (departmentCategory ? board.category === departmentCategory : board.category !== "news");
   });
   const boards = locations.length || namedHtmlBoards.length ? [...namedCmsBoards, ...namedHtmlBoards]
-    : nsuBoards.filter(board => board.host === "www.nsu.ac.kr" || board.host === "cs.nsu.ac.kr");
+    : nsuBoards.filter(board => board.host === "www.nsu.ac.kr" || (!recent && board.host === "cs.nsu.ac.kr"));
   return { boards, terms, recent };
 }
 
-export function createCampusCatalog(directory: string, reader: Reader, api: Source = source) {
-  const path = join(directory, "nsu-notices.json");
+export function createCampusCatalog(directory: string | undefined, reader: Reader, api: Source = source) {
+  const path = directory ? join(directory, "nsu-notices.json") : undefined;
+  let memory = empty();
+  let bodyIndex: Awaited<ReturnType<typeof readBodyIndex>> | undefined;
+  const bulk = async () => bodyIndex ??= await readBodyIndex(directory);
+  const currentHint = (entry: NsuEntry) => {
+    const hint = bodyIndex?.[keyOf(entry)];
+    return hint?.modified === entry.modified ? hint : undefined;
+  };
 
   async function load(): Promise<Catalog> {
+    if (!path) return { keywords: {...memory.keywords}, listings: memory.listings, details: { ...memory.details } };
     try {
       const saved: Catalog = JSON.parse(await readFile(path, "utf8"));
       if (Array.isArray(saved.listings) && saved.details && typeof saved.details === "object") return saved;
@@ -177,29 +233,75 @@ export function createCampusCatalog(directory: string, reader: Reader, api: Sour
   }
 
   async function save(catalog: Catalog) {
+    const details = Object.entries(catalog.details).sort((a, b) => b[1].fetchedAt.localeCompare(a[1].fetchedAt));
+    // Keep searchable terms for listed posts beyond the full-document cache.
+    // An updated/deleted entry cannot inherit its old terms.
+    const keywords = catalog.keywords ?? {};
+    const live = new Map(catalog.listings.flatMap(listing => listing.entries.map(entry => [keyOf(entry), entry.modified] as const)));
+    for (const key of Object.keys(keywords)) if (live.get(key) !== keywords[key].modified) delete keywords[key];
+    for (const [key, detail] of details) {
+      if (!detail.document || live.get(key)!==detail.modified || keywords[key]) continue;
+      const text = bodyKeys(detail.document.bundle.passages).slice(0,1500);
+      const ocr = imageKeys(detail.document.bundle.passages) || undefined;
+      if (text || ocr) keywords[key] = {modified:detail.modified,text,ocr};
+    }
+    if (!path || !directory) {
+      memory = { keywords, listings: catalog.listings, details: Object.fromEntries(details.slice(0, 32)) };
+      return;
+    }
     await mkdir(directory, { recursive: true });
-    const details = Object.entries(catalog.details).sort((a, b) => b[1].fetchedAt.localeCompare(a[1].fetchedAt)).slice(0, 250);
-    await writeFile(path + ".tmp", JSON.stringify({ listings: catalog.listings, details: Object.fromEntries(details) }), { mode: 0o600 });
+    await writeFile(path + ".tmp", JSON.stringify({ keywords, listings: catalog.listings, details: Object.fromEntries(details.slice(0, 250)) }), { mode: 0o600 });
     await rename(path + ".tmp", path);
   }
 
-  async function readOne(catalog: Catalog, board: Board, id: number, signal: AbortSignal, entry?: NsuEntry) {
+  async function readOne(catalog: Catalog, board: Board, id: number, signal: AbortSignal, entry?: NsuEntry, live?: NsuEntry, run?:Investigation, methodOnly=false) {
     const key = keyOf({ boardId: board.id, id });
     const prior = catalog.details[key];
-    if (entry && prior?.document && recentEnough(prior, entry, freshFor)) return prior.document;
+    if (entry && prior?.document && (!prior.textOnlyScans || methodOnly) && prior.document.entry.title===entry.title && prior.document.entry.posted===entry.posted &&
+        (entry.attachments===undefined || entry.attachments===prior.document.attachments) &&
+        recentEnough(prior, entry, live && reusableVersion(board,live,prior.document)?revalidatedFor:freshFor)) {
+      if(run) {
+        run.stats.reused=(run.stats.reused??0)+1;
+        if(prior.textOnlyScans)run.stats.pdfTextOnly=(run.stats.pdfTextOnly??0)+prior.textOnlyScans;
+      }
+      return prior.document;
+    }
+    if(run) run.stats.stage="공지 본문과 첨부 자료를 읽고 있어요";
     const fetchedAt = new Date().toISOString();
     try {
-      const document = await api.read(board, id, reader, signal, entry);
-      catalog.details[key] = { fetchedAt, modified: document.entry.modified, document };
+      let textOnlyScans=0;
+      const selectedReader:Reader = methodOnly && !isHtmlBoard(board) ? {
+        ...reader,
+        async read(url,label,abort,permit) {
+          const textOnly=/\.pdf$/i.test(label);
+          const file=await reader.read(url,label,abort,permit,textOnly);
+          if(textOnly && file?.pdfScannedPages) textOnlyScans++;
+          return file;
+        },
+      } : reader;
+      const document = await api.read(board, id, selectedReader, signal, entry);
+      if(run && textOnlyScans) run.stats.pdfTextOnly=(run.stats.pdfTextOnly??0)+textOnlyScans;
+      if (catalog.keywords) delete catalog.keywords[key];
+      catalog.details[key] = { fetchedAt, modified: document.entry.modified, document, textOnlyScans: textOnlyScans || undefined };
       return document;
     } catch {
       signal.throwIfAborted();
+      if (catalog.keywords) delete catalog.keywords[key];
       catalog.details[key] = { fetchedAt, modified: entry?.modified ?? "" };
       return undefined;
     }
   }
 
-  function summary(catalog: Catalog): CampusBoardStatus[] {
+  function imageCandidate(catalog: Catalog, entry: NsuEntry) {
+    const hint = currentHint(entry);
+    const prior = catalog.details[keyOf(entry)];
+    const local = catalog.keywords?.[keyOf(entry)];
+    return hint?.image && !hint.text && !hint.ocr && !(local?.modified === entry.modified && local.ocr) &&
+      !recentEnough(prior, entry, 24 * 60 * 60_000);
+  }
+
+  async function summary(catalog: Catalog): Promise<CampusBoardStatus[]> {
+    await bulk();
     return catalog.listings.flatMap(listing => {
       const board = boardById.get(listing.boardId);
       if (!board) return [];
@@ -217,6 +319,17 @@ export function createCampusCatalog(directory: string, reader: Reader, api: Sour
         bodyRead, bodyOcrRead, bodyFailed: attempted.length - bodyRead - bodyOcrRead,
         attachments: details.reduce((sum, item) => sum + attachmentCount(item), 0),
         attachmentsAreMinimum: isHtmlBoard(board),
+        indexedBodies: listing.entries.filter(entry => {
+          const local = catalog.keywords?.[keyOf(entry)];
+          return currentHint(entry)?.text || currentHint(entry)?.ocr || (local?.modified === entry.modified && (local.text || local.ocr));
+        }).length,
+        indexedImages: listing.entries.filter(entry => {
+          const local = catalog.keywords?.[keyOf(entry)];
+          return currentHint(entry)?.ocr || (local?.modified === entry.modified && local.ocr);
+        }).length,
+        remainingImages: listing.entries.filter(entry => imageCandidate(catalog, entry)).length,
+        remainingBodies: isHtmlBoard(board) ? 0 : listing.entries.filter(entry => !currentHint(entry)).length,
+        outsideNumbering: listing.outsideNumbering, lastAttemptFailed: listing.lastAttemptFailed,
         attachmentsInAttemptedPosts: attempted.reduce((sum, item) => sum + attachmentCount(item), 0),
         attachmentsRead: details.reduce((sum, { detail }) => sum + (detail?.document?.attachmentsRead ?? 0), 0),
         imagesRead: details.reduce((sum, { detail }) => sum + (detail?.document?.imagesRead ?? 0), 0),
@@ -224,25 +337,58 @@ export function createCampusCatalog(directory: string, reader: Reader, api: Sour
     });
   }
 
-  async function refresh(signal: AbortSignal, { readBodies = true } = {}) {
+  async function indexBatch(catalog: Catalog, signal: AbortSignal, limit: number) {
+    if (!directory || api !== source) return;
+    const result = await extendBodyIndex(directory, catalog.listings, signal, limit);
+    bodyIndex = result.rows;
+    signal.throwIfAborted();
+    return result;
+  }
+
+  async function refresh(signal: AbortSignal, { readBodies = true, task = "all" }: {
+    readBodies?: boolean; task?: "all" | "bodies" | "images";
+  } = {}) {
     const catalog = await load();
-    catalog.listings = await parallel(campusBoards, 4, board => scanBoard(board, signal, api.list));
+    if (task === "bodies") {
+      const batch = await indexBatch(catalog, signal, 10);
+      if (batch?.failed && batch.failed === batch.processed) throw new AppError("학교 게시판에서 본문을 읽지 못했어요. 잠시 후 다시 시도해 주세요.");
+      return summary(catalog);
+    }
+    if (task === "images") {
+      await bulk();
+      const queue = catalog.listings.flatMap(l => l.entries).filter(entry => imageCandidate(catalog, entry)).sort(newest).slice(0, 4);
+      try {
+        await parallel(queue, 2, entry => readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry));
+      } finally { await save(catalog); }
+      return summary(catalog);
+    }
+    const previous = new Map(catalog.listings.map(listing => [listing.boardId, listing]));
+    catalog.listings = (await parallel(campusBoards, 4, board => scanBoard(board, signal, api.list))).map(listing => {
+      const prior = previous.get(listing.boardId);
+      // A failed refresh must not discard the last good index. Keep its timestamp.
+      return listing.pages === 0 && prior ? { ...prior, incomplete: true, lastAttemptFailed: true } : listing;
+    });
     signal.throwIfAborted();
     await save(catalog);
     if (!readBodies) return summary(catalog);
+    await indexBatch(catalog, signal, 4);
     const queue = catalog.listings.flatMap(listing => {
       const board = boardById.get(listing.boardId)!;
       const entry = listing.entries.filter(entry => {
         const checked = catalog.details[keyOf(entry)];
         const retryAfter = checked?.document?.bodyRead && !checked.document.retryAttachments ? 24 * 60 * 60_000 : freshFor;
-        return !recentEnough(checked, entry, retryAfter);
+        return Boolean(checked?.textOnlyScans) || !recentEnough(checked, entry, retryAfter);
       }).sort((a, b) => b.modified.localeCompare(a.modified))[0];
       const attempted = listing.entries.filter(row => catalog.details[keyOf(row)]?.modified === row.modified).length;
       return entry ? [{ board, entry, attempted }] : [];
     }).sort((a, b) => a.attempted - b.attempted).slice(0, 10);
-    await parallel(queue, 2, ({ board, entry }) => readOne(catalog, board, entry.id, signal, entry));
-    signal.throwIfAborted();
-    await save(catalog);
+    const images = catalog.listings.flatMap(l => l.entries).filter(entry => imageCandidate(catalog, entry))
+      .filter(entry => !queue.some(item => keyOf(item.entry) === keyOf(entry))).sort(newest).slice(0, 2);
+    const batch = [...queue, ...images.map(entry => ({ board: boardById.get(entry.boardId)!, entry }))];
+    try {
+      await parallel(batch, 2, ({ board, entry }) => readOne(catalog, board, entry.id, signal, entry));
+      signal.throwIfAborted();
+    } finally { await save(catalog); }
     return summary(catalog);
   }
 
@@ -256,15 +402,21 @@ export function createCampusCatalog(directory: string, reader: Reader, api: Sour
     return document?.bundle ?? null;
   }
 
-  async function search(query: string, signal: AbortSignal, scopeQuestion = query): Promise<CampusAnswer> {
+  async function search(query: string, signal: AbortSignal, scopeQuestion = query, options?: SearchOptions): Promise<CampusAnswer> {
     const catalog = await load();
-    const { boards, terms, recent } = noticeScope(query, scopeQuestion);
+    const { boards: scopedBoards, terms, recent } = noticeScope(query, scopeQuestion);
+    const boards = options?.boardIds ? scopedBoards.filter(board => options.boardIds!.includes(board.id)) : scopedBoards;
     if (!boards.length) return { bundles: [], note: "요청한 학과의 별도 공지 게시판은 아직 앱에서 목록을 직접 확인할 수 없어요." };
     if (!terms.length && !recent) return { bundles: [], note: "남서울대 공지에서 찾을 사업명이나 주제를 더 구체적으로 적어 주세요." };
     const years = query.match(/20\d{2}/g) ?? [];
     const semesters = [...new Set([...query.matchAll(/(?<!\d)([12])\s*학기/g)].map(match => match[1]))];
     const semester = academicTerm(query, true)?.semester ?? (semesters.length === 1 ? semesters[0] : undefined);
-    const keyword = [...terms].sort((a, b) => b.length - a.length)[0];
+    const ordered = [...terms].sort((a, b) => b.length - a.length);
+    const focus = !recent && !options?.keyword ? questionFocus(query) : undefined;
+    const keyword = options?.keyword ?? focus ?? ordered[0];
+    const alternative = !recent && !options?.keyword && !options?.exclude?.size
+      ? [...planQuestion(query).topics, ...ordered].find(key => key !== keyword && !/^(?:신청|마감|제출|알려|어디|방법|대상|필요한|문의|연락처)$/.test(key))
+      : undefined;
     const groups = new Map<string, Board[]>();
     for (const board of boards) {
       const key = isHtmlBoard(board) ? String(board.id) : board.host;
@@ -272,42 +424,152 @@ export function createCampusCatalog(directory: string, reader: Reader, api: Sour
       group.push(board);
       groups.set(key, group);
     }
-    const remote = await parallel([...groups.values()], 2, async group => {
-      try { return (await api.list(group, 1, signal, keyword)).entries; }
+    const queriedGroups = [...groups.values()];
+    const retried = new Set<Board[]>();
+    const remote = await parallel(queriedGroups, 2, async group => {
+      try {
+        const rows = (await api.list(group, 1, signal, keyword)).entries;
+        if (rows.length || !alternative) return rows;
+        signal.throwIfAborted();
+        retried.add(group);
+        return (await api.list(group, 1, signal, alternative)).entries;
+      }
       catch { signal.throwIfAborted(); return null; }
     });
     const matches = new Map(remote.flatMap(rows => rows ?? []).map(row => [keyOf(row), row]));
     const selected = new Set(boards.map(board => board.id));
     const indexed = catalog.listings.filter(listing => selected.has(listing.boardId))
       .flatMap(listing => listing.entries).map(entry => [keyOf(entry), entry] as const);
-    const candidates = new Map([...indexed, ...matches]);
-    const ranked = [...candidates.values()].map(entry => ({ entry,
-      score: rank(entry, terms, years, semester, recent || matches.has(keyOf(entry))),
-    })).filter(row => row.score >= 0).sort((a, b) => recent
-      ? b.entry.posted.localeCompare(a.entry.posted) || b.entry.modified.localeCompare(a.entry.modified) || b.entry.id - a.entry.id
-      : b.score - a.score || b.entry.modified.localeCompare(a.entry.modified)).slice(0, 4);
-    const documents = await parallel(ranked, 2, ({ entry }) => {
-      const board = boardById.get(entry.boardId)!;
-      return readOne(catalog, board, entry.id, signal, entry);
+    const unavailableBoards = new Set(queriedGroups.flatMap((group, index) => remote[index] === null ? group.map(board => board.id) : []));
+    const recentlyRead = Object.values(catalog.details).flatMap(detail => {
+      const entry = detail.document?.entry;
+      return entry && unavailableBoards.has(entry.boardId) && recentEnough(detail, entry, freshFor)
+        ? [[keyOf(entry), entry] as const] : [];
     });
+    const candidates = new Map([...indexed, ...recentlyRead, ...matches]);
+    const corpus = new Map<string, string>();
+    if (!recent) {
+      await bulk();
+      for (const [key, entry] of candidates) {
+        if (!selected.has(entry.boardId)) continue;
+        const local = catalog.keywords?.[key];
+        const hint = currentHint(entry);
+        const body = hint ? hint.text + (hint.ocr ? " " + hint.ocr : "") : "";
+        const extra = local?.modified === entry.modified ? local.text + " " + (local.ocr ?? "") : "";
+        if (body || extra) corpus.set(key, body + " " + extra);
+      }
+    }
+    const { hits: byBody, relevant } = bodyMatcher(focus ?? query, corpus);
+    const intent = options?.intent ?? query;
+    const run = options?.run;
+    const semanticPool = recent || options?.keyword || options?.periodOrder || options?.listCandidates || !run?.semantic
+      ? [] : [...candidates.values()].filter(e=>{
+        const posted = Date.parse(e.posted);
+        return selected.has(e.boardId) && posted <= Date.now() &&
+          (years.length || Date.now()-posted < 366*86400000) && rank(e,terms,years,semester,true)>=0;
+      }).sort(newest);
+    const similar = await titleMatches(run?.semantic,intent,semanticPool.map(e=>e.title));
+    const semanticIds = new Set(semanticPool.filter(e=>similar.has(titleText(e.title))).map(keyOf));
+    const eligible = [...candidates.values()].filter(entry => selected.has(entry.boardId) &&
+      (!options?.accepts || options.accepts(entry,byBody.has(keyOf(entry)),semanticIds.has(keyOf(entry)))) && !options?.exclude?.has(entryUrl(entry)));
+    const narrowed = options?.narrowTitles?.(eligible);
+    const periodOrder = options?.periodOrder;
+    const latestPeriod = periodOrder ? eligible.reduce((max, entry) => Math.max(max, periodOrder(entry)), -Infinity) : undefined;
+    const ranked = eligible.filter(entry => (!narrowed || narrowed(entry)) && (!periodOrder || periodOrder(entry) === latestPeriod)).map(entry => ({ entry,
+      score: rank(entry, terms, years, semester, recent || matches.has(keyOf(entry)) || byBody.has(keyOf(entry)) || semanticIds.has(keyOf(entry))),
+      titleMatch: keyword && compact(entry.title).includes(compact(keyword)) ? 2
+        : semanticIds.has(keyOf(entry)) ? 1.5 : Number(rank(entry, terms, years, semester, false) >= 0 || byBody.has(keyOf(entry))),
+    })).filter(row => row.score >= 0).sort((a, b) =>
+      (recent ? 0 : b.titleMatch - a.titleMatch) ||
+      newest(a.entry, b.entry) || b.score - a.score).slice(0, recent ? 4 : 12);
+    const documents: (NsuDocument | undefined)[] = [];
+    let readable = 0;
+    let wanted = 4;
+    let expanded = false;
+    const supplementary = new Map<string,string>();
+    while (readable < wanted) {
+      if (documents.length >= ranked.length && (!run || expanded || recent)) break;
+      signal.throwIfAborted();
+      const batch = ranked.slice(documents.length,documents.length+wanted-readable);
+      const results = await parallel(batch, 2, async ({entry}) => {
+        const doc = await readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry, matches.get(keyOf(entry)), run, options?.methodOnly);
+        if (!doc || (narrowed && !narrowed(doc.entry))) return;
+        const semanticHit = semanticIds.has(keyOf(entry)) && doc.entry.title === entry.title;
+        const subject = supplementary.get(keyOf(entry));
+        if (doc.entry.boardId !== entry.boardId || doc.entry.id !== entry.id) return;
+        if (subject && (!compact(doc.entry.title).includes(compact(subject)) ||
+          (focus && !compact(doc.entry.title).includes(compact(focus))))) return;
+        if (!subject && !byBody.has(keyOf(entry)) && !semanticIds.has(keyOf(entry)) &&
+          doc.entry.title===entry.title && doc.entry.posted===entry.posted) return doc;
+        // A text-index match or image caption may have vanished. Recheck the
+        // actual document and scope before counting the slot as filled.
+        const passages = doc.bundle.passages;
+        const hit = passages.some(p => p.kind === "official" && !p.extraction && relevant(normalized(p.text))) ||
+          relevant(imageKeys(passages));
+        if (options?.accepts && !options.accepts(doc.entry, hit, semanticHit)) return undefined;
+        if (rank(doc.entry, terms, years, semester, semanticHit || hit || Boolean(subject) || matches.has(keyOf(entry))) < 0) return undefined;
+        return doc;
+      });
+      documents.push(...results);
+      readable += results.filter(doc=>doc?.bundle.passages.length).length;
+      const examined=documents.flatMap(d=>d?[d.bundle]:[]);
+      if (recent || (readable < wanted && documents.length < ranked.length)) continue;
+      if (expanded || !needsMore(intent,examined)) break;
+      const gaps = gapsFor(intent,examined);
+      const canExpand = run && !options?.keyword && !periodOrder && !options?.listCandidates && !options?.exclude?.size;
+      const alias = canExpand && documents.length >= ranked.length && ranked.length < 12
+        ? alternateTopic(query,keyword,ranked.map(r=>r.entry.title),gaps) : undefined;
+      if (documents.length >= ranked.length && !alias) break;
+      if (run && !run.reserve("공지",gaps)) break;
+      expanded=true;
+      if (alias) {
+        const seen = new Set(ranked.map(r=>keyOf(r.entry)));
+        const responses=await parallel(queriedGroups.filter(g=>alias.term!==alternative || !retried.has(g)).slice(0,2),2,async group=>{
+          try { return (await api.list(group,1,signal,alias.term)).entries; }
+          catch { signal.throwIfAborted(); return []; }
+        });
+        for(const entry of responses.flat().sort(newest)) {
+          const k=keyOf(entry);
+          if((narrowed && !narrowed(entry)) || ranked.length>=12 || seen.has(k) || !selected.has(entry.boardId) ||
+            !compact(entry.title).includes(compact(alias.subject)) ||
+            (focus && !compact(entry.title).includes(compact(focus))) ||
+            options?.exclude?.has(entryUrl(entry)) || (options?.accepts && !options.accepts(entry,false,false))) continue;
+          const score=rank(entry,terms,years,semester,true);
+          if(score<0) continue;
+          seen.add(k);
+          supplementary.set(k,alias.subject);
+          ranked.push({entry,score,titleMatch:1});
+        }
+      }
+      // Keep the ordering of revision audits. For ordinary questions the next
+      // batch targets unfilled fields, using index hints only for ordering.
+      if (!options?.listCandidates && gaps.length) {
+        const priority = (e:NsuEntry) => gapScore(e.title+" "+(corpus.get(keyOf(e))??""),gaps);
+        const spare=ranked.splice(documents.length);
+        ranked.push(...spare.sort((a,b)=>priority(b.entry)-priority(a.entry)));
+      }
+      wanted = Math.min(8,readable+4);
+    }
+    // Keep the unread newer titles for the correction/extension resolver.
+    const more = ranked.length > documents.length;
+    ranked.length = documents.length;
     if (ranked.length) await save(catalog);
     const bundles = documents.flatMap(doc => doc?.bundle.passages.length ? [doc.bundle] : []);
-    const recentPosts = recent ? ranked.map(({ entry }, index) => {
-      const board = boardById.get(entry.boardId)!;
+    const recentPosts = recent || options?.listCandidates ? ranked.map(({ entry }, index) => {
       const document = documents[index];
-      const url = document?.bundle.url ?? entry.linkedNotice ??
-        (isHtmlBoard(board) ? htmlBoardUrl(board, entry.id) : boardUrl(board, entry.id));
+      const url = document?.bundle.url ?? entryUrl(entry);
       return { title: document?.bundle.title ?? entry.title, url, posted: document?.entry.posted || entry.posted,
         bodyRead: Boolean(document?.bodyRead) || hasBodyOcr(document), bundle: document?.bundle };
     }).sort((a, b) => b.posted.localeCompare(a.posted)) : undefined;
     const lost = ranked.length - bundles.length;
     const errors = remote.filter(rows => rows === null).length;
     const notes = [
+      expanded ? "첫 후보에 필요한 항목이 없어 다른 공지를 더 찾아봤어요." : "",
       bundles.length ? "남서울대 공개 게시판에서 관련 원문 " + bundles.length + "건을 읽었어요." : "남서울대 공개 게시판에서 이 질문에 쓸 원문을 확보하지 못했어요.",
       lost ? "후보 " + lost + "건은 본문과 첨부를 확인하지 못했어요." : "",
       errors ? "일부 학교 게시판의 실시간 검색 응답을 받지 못했어요." : "",
     ];
-    return { bundles, note: notes.filter(Boolean).join(" "), recentPosts };
+    return { bundles, more, note: notes.filter(Boolean).join(" "), recentPosts };
   }
 
   async function latest(query: string, signal: AbortSignal) {

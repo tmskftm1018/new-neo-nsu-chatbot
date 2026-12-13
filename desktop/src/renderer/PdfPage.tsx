@@ -62,7 +62,7 @@ export function PdfPage({ source, close, open }: { source: Preview; close: () =>
     {message && <p role="status" className="muted">{message}</p>}
     <div className="pdf-sheet" hidden={Boolean(message)}><canvas aria-label="PDF 페이지" ref={canvas} /></div>
     <div className="actions">
-      {source.publisherUrl && <button onClick={() => open(source.publisherUrl!)}>공식 게시글 ↗</button>}
+      {source.publisherUrl && <button onClick={() => open(source.publisherUrl!)}>공식 게시글<span className="desktop-only-arrow" aria-hidden="true"> ↗</span></button>}
       <button className="primary" onClick={close}>닫기</button>
     </div>
   </section></div>;

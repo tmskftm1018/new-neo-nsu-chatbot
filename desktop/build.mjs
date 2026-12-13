@@ -3,7 +3,8 @@ import { build } from "esbuild";
 
 await mkdir("build", { recursive: true });
 await build({
-  entryPoints: { "local-server": "src/local-server.ts", "pdf-worker": "src/pdf-worker.ts", "campus-ocr-worker": "src/campus-ocr-worker.ts" },
+  entryPoints: { "embedding-worker":"src/embedding-worker.ts", main: "src/main.ts", "local-server": "src/local-server.ts", "web-server": "src/web-server.ts", "pdf-worker": "src/pdf-worker.ts",
+    "campus-ocr-worker": "src/campus-ocr-worker.ts", "hangul-worker": "src/hangul-worker.ts" },
   bundle: true,
   platform: "node",
   target: "node22",
@@ -12,6 +13,7 @@ await build({
   outExtension: { ".js": ".mjs" },
   packages: "external",
 });
+await copyFile("src/preload.cjs", "build/preload.cjs");
 await mkdir("build/renderer/ocr", { recursive: true });
 for (const [source, name] of [
   ["tesseract.js/dist/worker.min.js", "worker.js"],

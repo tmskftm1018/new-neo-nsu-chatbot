@@ -1,6 +1,6 @@
 import type { DesktopApi, Outcome } from "../contracts.ts";
 
-const unavailable = { ok: false as const, message: "이 PC의 챗봇 실행 서비스에 연결하지 못했어요." };
+const unavailable = { ok: false as const, message: "챗봇 실행 서비스에 연결하지 못했어요." };
 
 async function call<T>(action: string, ...input: unknown[]): Promise<Outcome<T>> {
   try {
@@ -17,14 +17,16 @@ function asBase64(bytes: ArrayBuffer) {
   return btoa(chunks.join(""));
 }
 
-export function attachLocalBridge() {
-  if (window.contextLens || location.protocol !== "http:" || location.hostname !== "127.0.0.1") return;
+export function attachLocalBridge(web = false) {
+  const loopback = location.protocol === "http:" && location.hostname === "127.0.0.1";
+  if (window.contextLens || (!loopback && !(web && location.protocol === "https:"))) return;
   const bridge: DesktopApi = {
+    progress: () => call("progress"),
     settings: () => call("settings"),
     saveSettings: input => call("save-settings", input),
     notice: input => call("notice", input.attachment ? { ...input, attachment: { ...input.attachment, bytes: asBase64(input.attachment.bytes) } } : input),
     campusStatus: () => call("campus-status"),
-    refreshCampus: () => call("refresh-campus"),
+    refreshCampus: task => task ? call("refresh-campus", task) : call("refresh-campus"),
     guideCoverage: task => task ? call("guide-coverage", task) : call("guide-coverage"),
     sample: mode => mode ? call("sample", mode) : call("sample"),
     cancel: () => call("cancel"),

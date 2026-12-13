@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { evaluateNoticeGrounding } from "../scripts/evaluate-notice-grounding.mjs";
 import { groundNoticeDeadline, groundNoticePeriod } from "../src/notice-deadline.ts";
+import { readExplicitRevisedNotice, resolveRevisedNotice } from "../src/notice-revisions.ts";
 import type { Evidence } from "../src/contracts.ts";
 
 test("an extended image-only deadline needs a matching official title and a corroborated OCR line", () => {
@@ -97,4 +98,112 @@ test("only a later published correction within the same notice scope supersedes 
     assert.equal(ambiguous?.end, undefined);
     assert.equal(ambiguous?.evidence.length, 2);
   }
+});
+
+test("an old-to-new application row preserves the original and changed periods without using the adjacent review date", () => {
+  const url = "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=105818";
+  const title = "2026학년도 2학기 선원가족장학사업 장학생 모집 접수기간 연장 안내";
+  const quote = "3. 접수기간 - 구분 : 당초 → 변경 - 접수 : 2026. 9. 1. ~ 2026. 10. 23. → 2026. 9. 1. ~ 2026. 10. 30. - 심사 및 선발 : 2026. 11. 3.";
+  const at = "2026-12-10T12:00:00+09:00";
+  const evidence = { kind: "official", url, title, quote, postedAt: "2026-10-29 09:42:56" } satisfies Evidence;
+  const question = "2026학년도 2학기 선원가족장학사업 최종 신청 마감";
+  assert.equal(groundNoticePeriod(question, [evidence], at)?.end, "2026년 10월 30일 · 시각 미표기");
+  assert.equal(groundNoticePeriod(question, [evidence], at)?.revision, "기간 연장 공지 반영");
+  assert.equal(groundNoticePeriod(question.replace("최종", "원래"), [evidence], at)?.end, "2026년 10월 23일 · 시각 미표기");
+  const deadline = groundNoticeDeadline({ label: "신청 마감", claim: "신청 마감" }, question, [evidence], true);
+  assert.equal(deadline?.status, "supported");
+  assert.match(deadline?.reason ?? "", /10월 30일/);
+  assert.doesNotMatch(deadline?.evidence?.[0].quote ?? "", /심사 및 선발/);
+  const incomplete = { ...evidence, quote: quote.replace("2026. 9. 1. ~ 2026. 10. 30.", "추후 안내") };
+  assert.equal(groundNoticePeriod(question, [incomplete], at), undefined);
+  assert.equal(groundNoticeDeadline({ label: "신청 마감", claim: "신청 마감" }, question, [incomplete], true)?.status, "unknown");
+});
+
+test("a request for both deadlines compares the grounded dates and links the shared official row once", async () => {
+  const url = "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=105818";
+  const title = "2026학년도 2학기 선원가족장학사업 장학생 모집 접수기간 연장 안내";
+  const text = "접수기간 - 구분 : 당초 → 변경 - 접수 : 2026. 9. 1. ~ 2026. 10. 23. → 2026. 9. 1. ~ 2026. 10. 30.";
+  const post = { url, title, posted: "2026-10-29", bodyRead: true, bundle: { title, url, links: [], notices: [], passages: [
+    { id: "", title, url, kind: "official" as const, text },
+  ] } };
+  const checkedAt = "2026-12-10T12:00:00+09:00";
+  const subject = "남서울대 2026학년도 2학기 선원가족장학사업 장학금 신청";
+  const original = "2026년 10월 23일 · 시각 미표기";
+  const revised = "2026년 10월 30일 · 시각 미표기";
+  for (const question of [
+    subject + "은 원래 언제까지였고, 연장된 뒤 최종 마감은 언제였어?",
+    subject + " 연장 전후 마감 비교해줘.",
+    subject + " 기존 마감과 변경 후 마감 알려줘.",
+  ]) {
+    const schedule = resolveRevisedNotice([post], question, checkedAt)?.schedule;
+    assert.equal(schedule?.originalEnd, original, question);
+    assert.equal(schedule?.end, revised, question);
+    assert.equal(schedule?.evidence.length, 1);
+    assert.equal(schedule?.evidence[0].url, url);
+  }
+  for (const [question, end] of [[subject + " 연장 전이 언제였어?", original], [subject + " 최종 마감", revised]]) {
+    const schedule = resolveRevisedNotice([post], question, checkedAt)?.schedule;
+    assert.equal(schedule?.originalEnd, undefined);
+    assert.equal(schedule?.end, end);
+  }
+  const originalOnly = await readExplicitRevisedNotice({ async search() {
+    return { bundles: [], recentPosts: [post] };
+  } }, { kind: "text", text: subject + " 기존 마감이 언제였어?", seen: "unknown" }, new AbortController().signal, checkedAt);
+  assert.equal(originalOnly?.schedule?.end, original);
+  assert.equal(originalOnly?.schedule?.originalEnd, undefined);
+});
+
+test("a newer unread same-program correction holds the deadline and links both public posts", () => {
+  const title = "2026학년도 2학기 교내 검토용 장학금 안내";
+  const url = "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=41";
+  const correctedUrl = url.replace("=41", "=42");
+  const posts = [
+    { url, title, posted: "2026-11-01", bodyRead: true, bundle: { title, url, links: [], notices: [], passages: [
+      { id: "", title, url, kind: "official" as const, text: "신청기간 2026년 12월 1일 ~ 2026년 12월 11일까지" },
+    ] } },
+    { url: correctedUrl, title: title + "(기간 정정)", posted: "2026-12-05", bodyRead: false },
+  ];
+  const question = "2026학년도 2학기 교내 검토용 장학금 최종 마감";
+  const check = resolveRevisedNotice(posts, question, "2026-12-10T12:00:00+09:00");
+  assert.equal(check?.schedule?.end, undefined);
+  assert.equal(check?.schedule?.status, "변경 공지의 신청 마감 확인 필요");
+  assert.deepEqual(check?.schedule?.evidence.map(row => row.url), [correctedUrl, url]);
+  assert.equal(resolveRevisedNotice(posts, question.replace("최종", "원래"), "2026-12-10T12:00:00+09:00")?.schedule?.end,
+    "2026년 12월 11일 · 시각 미표기");
+  const both = resolveRevisedNotice(posts, question.replace("최종 마감", "정정 전·후 마감"), "2026-12-10T12:00:00+09:00");
+  assert.equal(both?.schedule?.originalEnd, "2026년 12월 11일 · 시각 미표기");
+  assert.equal(both?.schedule?.end, undefined);
+  assert.equal(both?.schedule?.status, "변경 공지의 신청 마감 확인 필요");
+  assert.ok(both?.schedule?.evidence.some(proof => proof.url === correctedUrl));
+});
+
+test("a comparison with no matching correction holds both dates instead of promoting an older post", async () => {
+  const title = "2026학년도 2학기 교내 검토용 장학금 안내";
+  const url = "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=41";
+  const result = await readExplicitRevisedNotice({ async search() {
+    return { bundles: [], recentPosts: [{ url, title, posted: "2026-11-01", bodyRead: false }] };
+  } }, { kind: "text", text: title + " 연장 전후 마감 비교해줘.", seen: "unknown" }, new AbortController().signal);
+  assert.equal(result?.schedule?.originalEnd, null);
+  assert.equal(result?.schedule?.end, undefined);
+  assert.deepEqual(result?.schedule?.evidence.map(proof => proof.url), [url]);
+});
+
+test("identical extension announcements on two boards require the same application dates", () => {
+  const title = "[2027-1학기 재학생 엘림생활관 사생모집 공고](연장)";
+  const main = "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=104808";
+  const dorm = "https://elimdorm.nsu.ac.kr/?m1=page_board_detail&menu_id=28&board_content_id=14412";
+  const post = (url: string, posted: string, day: number) => ({
+    url, title, posted, bodyRead: true, bundle: { title, url, links: [], notices: [], passages: [
+      { id: "", title, url, kind: "official" as const, text: "모집일정 인터넷 접수 2026년 11월 2일~11월 " + day + "일, 17:00까지" },
+    ] },
+  });
+  const question = "2027학년도 1학기 재학생 엘림생활관 연장된 신청 마감 언제야?";
+  const checkedAt = "2026-12-10T12:00:00+09:00";
+  const board = post(main, "2026-10-23", 27);
+  const same = resolveRevisedNotice([board, post(dorm, "2026-10-21", 27)], question, checkedAt);
+  assert.equal(same?.schedule?.end, "2026년 11월 27일 17:00");
+  assert.deepEqual(same?.schedule?.evidence.map(proof => proof.publisherUrl), [main, dorm]);
+  const different = resolveRevisedNotice([board, post(dorm, "2026-10-21", 29)], question, checkedAt);
+  assert.equal(different?.schedule?.end, undefined);
+  assert.match(different?.schedule?.status ?? "", /마감이 달라/);
 });

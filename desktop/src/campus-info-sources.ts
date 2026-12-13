@@ -1,18 +1,31 @@
+import { gapScore } from "./investigation.ts";
+import type { Investigation } from "./investigation.ts";
+import { titleMatches } from "./semantic-search.ts";
+import { menuText } from "./vector-format.ts";
+import { missingAspects, planQuestion } from "./question-plan.ts";
+import { bodyHits, queryTerms } from "./retrieval.ts";
 import { load } from "cheerio";
 import { normalized } from "../../lib/verification.ts";
-import { officialBody, publicHtml, readAdmissionsPdf } from "./documents.ts";
+import { officialBody, publicHtml, readAdmissionsPdf, recognizeOfficialImage } from "./documents.ts";
 import type { Bundle, Reader } from "./documents.ts";
 import { departments, relatedDepartments } from "./nsu-departments.ts";
-import { nsuSite, readNsuMenu } from "./nsu-source.ts";
+import { nsuSite, readNsuMenu, bodyImageUrls } from "./nsu-source.ts";
 import { parallel } from "./campus-catalog.ts";
-import { createCampusCoverage } from "./campus-coverage.ts";
+import { createCampusCoverage, classifyMenu } from "./campus-coverage.ts";
 import type { CampusMenuTarget } from "./campus-coverage.ts";
-import { asksAdmissionOnlineSchedule } from "./admission-schedule.ts";
+import { admissionDocumentMethods, asksAdmissionOnlineSchedule, firstSelectionEvents } from "./admission-schedule.ts";
+import type { AdmissionTable } from "./admission-schedule.ts";
+import { graduateAdmissionTarget } from "./graduate-admissions.ts";
 
 const school = "https://www.nsu.ac.kr/?m1=home";
 const admissions = "https://www.namseoul.net/main.do";
+const selectionOutline = /합격자\s*발표.*등록/;
 const library = "https://nsulib.nsu.ac.kr/";
 const dormitory = "https://elimdorm.nsu.ac.kr/";
+// A service's official university menu may list only staff and have no homepage link.
+const servicePages = new Map([
+  ["학생통합상담센터", "https://studentlife.nsu.ac.kr/user/content/content0103.do"],
+]);
 const cacheTime = 10 * 60_000;
 type Target = CampusMenuTarget;
 type MenuRow = { id?: unknown; title?: unknown; child_list?: MenuRow[]; content?: { type_code?: number; data?: unknown } };
@@ -36,6 +49,7 @@ export function admissionTypesIn(text: string) {
 }
 
 export function isAdmissionsQuestion(text: string) {
+  if (graduateAdmissionTarget(text)) return false;
   return admissionTypesIn(text).length > 0 ||
     /입시|입학\s*(?:전형|지원|요강|상담|결과|일정)|모집\s*요강|입결|최저학력|수능|학생부\s*(?:교과|종합)|합격자\s*발표|충원\s*합격|수험생|원서\s*접수/.test(text);
 }
@@ -126,7 +140,12 @@ function libraryGuides(html: string, base: string): Target[] {
   });
 }
 
-function rankTargets(targets: Target[], question: string, area: "main" | "admission" | "department" | "institution", count: number) {
+export function rankTargets(targets: Target[], question: string, area: "main" | "admission" | "department" | "institution", count: number, keys = new Map<string,string>(), semantic = new Map<string,number>()) {
+  const { expanded, topics } = planQuestion(question);
+  const allTerms = [...new Set([...queryTerms(question), ...expanded])];
+  // Don't double-count a stem and the same word with a Korean particle.
+  const searchTerms = allTerms.filter(word => !allTerms.some(t => word.startsWith(t) &&
+    /^(?:에서|에게|은|는|이|가|을|를|에|도|와|과|의|으로|이랑)$/.test(word.slice(t.length))));
   const terms = (normalized(question).match(/[\p{L}][\p{L}\p{N}]*/gu) ?? []).map(word =>
     word.replace(/(?:에서는|에서|이야|인가요|주세요|알려줘|알려|알고|뭐야|까지|어떻게|은|는|이|가|을|를|에)$/, ""))
     .filter(word => word.length >= 2 && !/^(?:남서울대(?:학교)?|이번|학교|최신|관련|안내|기준|방법|언제|어디|학과|학부|정보|어떤|알려|보여줘|예시|목록|차이|전년도|올해)$/.test(word));
@@ -135,14 +154,19 @@ function rankTargets(targets: Target[], question: string, area: "main" | "admiss
   const admissionTypes = area === "admission" ? admissionTypesIn(question) : [];
   const admissionTopic = /입결|입시\s*결과|등급|경쟁률|커트라인/.test(question) ? "입시결과" :
     /등록금/.test(question) ? "등록금" : /기출|공개\s*문제/.test(question) ? "공개문제" :
-      /일정/.test(question) ? "일정안내" : admissionTypes.includes("계약학과") ? "학과소개" : "모집요강";
-  return [...new Map(targets.map(row => [row.url, row])).values()].flatMap(row => {
+      /일정/.test(question) && !firstSelectionEvents(question).length ? "일정안내" :
+        admissionTypes.includes("계약학과") ? "학과소개" : "모집요강";
+  const ranked = [...new Map(targets.map(row => [row.url, row])).values()].flatMap(row => {
     if (row.dynamic) return [];
     const title = compact(row.title);
-    if (area === "main" && /남서울대학교 학과|글로벌남서울|외국인|NTUBE/.test(row.group) && !/외국인|국제|교환|유학/.test(question)) return [];
+    if (area === "main" && /남서울대학교 학과|글로벌남서울|외국인|NTUBE/.test(row.group) && !/외국인|국제|교환|유학|해외|다른\s*나라|외국\s*대학/.test(question)) return [];
     if (row.menu && /^(?:대학생활|남서울소개|입학\/교육|종합알림|학과소개|학사안내|종합알림)$/.test(row.title) && !query.includes(title)) return [];
     if (area === "admission" && admissionTypes.length && /^(?:수시|정시|편입학|계약학과)$/.test(row.group) && !admissionTypes.includes(row.group)) return [];
     let score = terms.reduce((value, term) => value + (title.includes(compact(term)) ? Math.min(term.length, 8) : 0), 0);
+    score += expanded.filter(term => title.includes(compact(term))).length * 2;
+    const hits = bodyHits(keys.get(row.url) ?? "", searchTerms);
+    if (hits) score += Math.min(12, hits * 4);
+    if (topics.some(t=>title.includes(compact(t)))) score += 14;
     if (title.length >= 3 && query.includes(title)) score += 12;
     if (area === "main" && /학교\s*소개|대학\s*소개|어떤\s*학교/.test(question) && /이념및역사|교육목적및인재상/.test(title)) score += 20;
     if (area === "main" && /조기\s*졸업|졸업\s*(?:요건|조건|학점|기준)|어떻게\s*졸업/.test(question) && title === "졸업및수료") score += 23;
@@ -166,8 +190,19 @@ function rankTargets(targets: Target[], question: string, area: "main" | "admiss
     if (area === "institution" && isLibraryQuestion.test(question) && /교내학위논문/.test(title) && /논문/.test(question)) score += 20;
     if (area === "institution" && row.group === "도서관 이용안내" &&
       (title === "대출규정" && /대출\s*(?:기간|규정|권수)|책.{0,12}빌|몇\s*권|반납|연체/.test(question))) score += 25;
-    return score > 0 ? [{ row, score }] : [];
-  }).sort((a, b) => b.score - a.score).slice(0, count).map(({ row }) => row);
+    const lexical = score;
+    const similarity=semantic.get(menuText(row, keys.get(row.url)));
+    if (similarity) score += 12 + Math.min(7, (similarity-.835)*135);
+    return score > 0 ? [{ row, score, lexical }] : [];
+  }).sort((a, b) => b.score - a.score);
+  // Keep lexical evidence represented if semantic-only neighbours dominate.
+  const best = ranked.reduce((max,item) => item.lexical > (max?.lexical ?? 0) ? item : max,
+    undefined as (typeof ranked)[number] | undefined);
+  if (best && best.lexical >= 8 && ranked.indexOf(best) >= 3) {
+    ranked.splice(ranked.indexOf(best),1);
+    ranked.splice(2,0,best);
+  }
+  return ranked.slice(0, count).map(({ row }) => row);
 }
 
 function linkedThesisFiles(html: string, parent: string) {
@@ -239,6 +274,7 @@ export function admissionOutline(outline: Bundle) {
 export function rankAdmissionOutline(outline: Bundle, question: string) {
   const words = [...new Set((question.match(/[가-힣]{2,}/g) ?? []).filter(term => !/^(수시|정시|모집요강|알려줘|알려주세요)$/.test(term)))];
   const overview = asksAdmissionGuideOverview(question);
+  const selection = firstSelectionEvents(question).length > 0;
   return admissionOutline(outline).map(row => {
     const heading = row.heading.replace(/\s/g, "");
     let score = words.filter(word => heading.includes(word)).length * 4;
@@ -248,6 +284,7 @@ export function rankAdmissionOutline(outline: Bundle, question: string) {
       if (/합격자발표|충원/.test(heading)) score += 10;
     }
     if (overview && /전형별모집인원|지원자격|전형방법/.test(heading)) score += 12;
+    if (selection && selectionOutline.test(heading)) score += 26;
     return { ...row, score };
   }).sort((a, b) => b.score - a.score);
 }
@@ -265,7 +302,7 @@ export function asOfficialCampusBundle(bundle: Bundle | null, title?: string, pu
 
 export function createCampusInfoSources(reader: Reader, api: Sources = sources, directory?: string) {
   const navigationCache = new Map<string, { time: number; targets: Target[] }>();
-  const admissionCache = new Map<string, Awaited<ReturnType<typeof readAdmissionsPdf>>>();
+  const admissionCache = new Map<string, { time: number; passages: Awaited<ReturnType<typeof readAdmissionsPdf>> }>();
   const coverage = createCampusCoverage(campusSites, directory);
 
   async function getTargets(base: string, signal: AbortSignal, rescan = false) {
@@ -285,6 +322,7 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
           if (index && new URL(index.url).origin === new URL(library).origin) targets.push(...libraryGuides(index.html, index.url));
         }
       }
+      targets.forEach((target, i) => { targets[i] = classifyMenu(target); });
       coverage.listed(base, targets);
       if (targets.length) navigationCache.set(base, { time: Date.now(), targets });
       return targets;
@@ -301,18 +339,31 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
             const inline = admissionEmbeddedPdf(page.html, admission);
             admission.admissionPdfUrl = inline;
             const overview = Boolean(question && asksAdmissionGuideOverview(question));
-            const schedulePage = question && (overview || asksAdmissionOnlineSchedule(question))
-              ? admissionOutline(admission).find(row => /^전형\s*일정$/.test(row.heading))?.page
-              : undefined;
+            const documentMethods = question ? admissionDocumentMethods(question) : [];
+            const selectionDates = Boolean(question && firstSelectionEvents(question).length);
+            const tableKind = selectionDates ? "first-selection" :
+              question && (overview || documentMethods.length || asksAdmissionOnlineSchedule(question)) ? "application" : undefined;
+            const heading = selectionDates ? selectionOutline : /^전형\s*일정$/;
+            const schedulePage = tableKind ? admissionOutline(admission).find(row => heading.test(row.heading))?.page : undefined;
+            const table: AdmissionTable | undefined = schedulePage && tableKind ? { page: schedulePage, kind: tableKind } : undefined;
             const ranked = rankAdmissionOutline(admission, question ?? "");
             const pages = schedulePage ? [schedulePage] : overview ? [] :
               [...new Set(ranked.slice(0, 6).flatMap(entry => [entry.page, entry.page + 1]))].slice(0, 12);
-            const cacheKey = inline + "\n" + pages.join(",") + "\n" + (schedulePage ?? "");
-            let passages = inline ? admissionCache.get(cacheKey) : undefined;
+            const cacheKey = inline + "\n" + pages.join(",") + "\n" + (table?.kind ?? "");
+            const prior = inline ? admissionCache.get(cacheKey) : undefined;
+            let passages = prior && Date.now() - prior.time < cacheTime ? prior.passages : undefined;
+            if (passages && tableKind === "application") {
+              const cached = passages;
+              const answerable = documentMethods.length ? documentMethods.every(method => cached.some(row => row.admissionDocumentDate?.method === method)) :
+                cached.some(row => row.admissionOnlineDates);
+              if (!answerable) passages = undefined;
+            }
             if (!passages && pages.length && question && inline && api.admissionPdf) {
-              passages = await api.admissionPdf(inline, admission.title, admission.url, pages, signal, schedulePage);
-              if (admissionCache.size >= 8) admissionCache.delete(admissionCache.keys().next().value!);
-              admissionCache.set(cacheKey, passages);
+              passages = await api.admissionPdf(inline, admission.title, admission.url, pages, signal, table);
+              if (passages.length) {
+                if (admissionCache.size >= 8) admissionCache.delete(admissionCache.keys().next().value!);
+                admissionCache.set(cacheKey, { time: Date.now(), passages });
+              }
             }
             if (!passages?.length && !overview && (!inline || !api.admissionPdf)) {
               const pdf = await reader.read(admission.links[0].url, admission.title, signal);
@@ -320,7 +371,10 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
             }
             if (passages?.length) {
               admission.passages.push(...passages);
-              if (passages.some(row => row.admissionOnlineDates)) admission.notices.push("모집요강의 원서접수 행을 다시 읽어 날짜와 시각을 대조했어요.");
+              if (passages.some(row => row.admissionSelectionDate)) admission.notices.push("모집요강의 최초 합격자 일정 행에서 날짜와 시각을 대조했어요.");
+              else if (passages.some(row => row.admissionDocumentDate || row.admissionOnlineDates)) {
+                admission.notices.push("모집요강 전형일정 표에서 확인한 날짜를 다시 대조했어요.");
+              }
               else if (passages.some(row => !row.extraction)) admission.notices.push("모집요강에서 질문과 관련된 쪽을 읽었어요.");
             } else if (!question) {
               admission.notices.push("공식 목차를 확인했어요. PDF 본문은 확인하지 않았어요.");
@@ -328,7 +382,15 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
             return admission;
           }
         }
-        return asOfficialCampusBundle(await reader.read(target.url, target.title, signal), target.title);
+        if (!officialCampusUrl(target.url) || classifyMenu(target).dynamic) return null;
+        const bundle = asOfficialCampusBundle(await reader.read(target.url, target.title, signal), target.title);
+        const address = new URL(target.url);
+        if ((!bundle?.passages.length) && question && address.hostname === "gr.nsu.ac.kr" && /^\/kor\/\d+\/dept\/\d+$/.test(address.pathname)) {
+          address.hostname = "meta.nsu.ac.kr";
+          address.searchParams.set("tab", "A");
+          return asOfficialCampusBundle(await reader.read(address.href, target.title, signal), target.title);
+        }
+        return bundle;
       }
       const { hostname } = new URL(target.url);
       const page = await api.menu(hostname, target.menu, signal);
@@ -336,6 +398,23 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
       const html = page.content.data.html;
       const bundle = officialBody(html, page.title, target.url);
       bundle.passages = bundle.passages.map(row => ({ ...row, modifiedAt: page.last_modified_date, board: target.group }));
+      if (!bundle.passages.length) {
+        const $ = load(html);
+        if ($("img[src]").length) {
+          // Keep unverified image text separate from passages for model answers.
+          if (question) {
+            for (const image of bodyImageUrls(html, target.url).slice(0, 2)) {
+              const rows = await recognizeOfficialImage(reader,image,target.url,page.title,"안내 이미지",signal)
+                .catch(() => {signal.throwIfAborted();return [];});
+              bundle.passages.push(...rows.map(row => ({...row,board:target.group,modifiedAt:page.last_modified_date})));
+              if (rows.length) break;
+            }
+          }
+          bundle.notices.push(bundle.passages.length ? "이미지로 된 안내를 자동 인식했어요. 세부 내용은 공식 이미지에서 확인해 주세요." :
+            "이미지로 된 안내예요. 공식 페이지에서 내용을 확인해 주세요.");
+        }
+        else if (!bundle.links.length) bundle.notices.push("학교가 전달한 메뉴에 읽을 수 있는 본문이 없어요.");
+      }
       if (!thesis.test(page.title)) return bundle;
       const files = linkedThesisFiles(html, target.url).slice(0, 3);
       const documents = await Promise.all(files.map(async file => {
@@ -364,17 +443,48 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     return bundle;
   }
 
-  async function updateCoverage(task: "scan" | "read", signal: AbortSignal) {
+  async function updateCoverage(task: "scan" | "read" | "retry", signal: AbortSignal) {
     await coverage.ready;
     try {
       if (task === "scan") await parallel(campusSites, 5, site => getTargets(site.url, signal, true));
-      else await parallel(coverage.nextBatch(), 4, target => readTarget(target, signal));
+      else await parallel(coverage.nextBatch(task), 3, target => readTarget(target, signal));
       signal.throwIfAborted();
       return coverage.status();
     } finally { await coverage.save(); }
   }
 
-  async function search(question: string, signal: AbortSignal) {
+  // Follow only the official site linked by a matching institution, then at most
+  // two service pages on that site. Do not send the query to a third-party search.
+  async function serviceGuides(question:string, read:Bundle[], signal:AbortSignal) {
+    const intent = /운영|이용|시간|몇\s*시|근무|문을?\s*(?:열|닫)|개관|폐관|휴무|연락처|문의|전화|위치|대여|빌릴/;
+    if (!intent.test(question)) return [];
+    const owner = read.find(bundle=>/센터|지원처|상담소|연구소|지원실/.test(bundle.title) &&
+      (compact(question).includes(compact(bundle.title)) ||
+       queryTerms(question).some(word=>word.length>=4 && compact(bundle.title).includes(word))));
+    if (!owner) return [];
+    const linked=owner.links.flatMap(link=>{
+      const url=linkOnSite(link.url,owner.url);
+      if(!url || !nsuSite(url) || new URL(url).host===new URL(owner.url).host ||
+         !/홈페이지|바로가기|센터|지원처|상담소|연구소|지원실|nsu\.ac\.kr/.test(link.label)) return [];
+      return [url];
+    })[0];
+    if (!linked) {
+      const page = servicePages.get(compact(owner.title));
+      if (!page || !officialCampusUrl(page)) return [];
+      const guide = await readTarget({url:page,title:owner.title,group:"기관 이용안내"},signal,question);
+      return guide?.passages.length && new URL(guide.url).origin === new URL(page).origin ? [guide] : [];
+    }
+    const targets=await getTargets(linked,signal);
+    const relevant=targets.filter(t=>!t.dynamic && officialCampusUrl(t.url) && new URL(t.url).hostname===new URL(linked).hostname &&
+      !/로그인|예약하기|신청하기|게시판|공지사항/.test(t.title));
+    const extra = /위치|전화|문의|연락처/.test(question) ? "오시는길 연락처 직원현황 조직도" : "이용안내 운영시간 이용시간 이용방법";
+    const ranked=rankTargets(relevant,question+" "+extra,"institution",2);
+    const selected=ranked.length ? ranked : [{url:linked,title:owner.title,group:""}];
+    const pages=await parallel(selected,2,t=>readTarget(t,signal,question));
+    return pages.filter((b): b is Bundle => Boolean(b?.passages.length && new URL(b.url).hostname===new URL(linked).hostname));
+  }
+
+  async function search(question: string, signal: AbortSignal, run?:Investigation) {
     await coverage.ready;
     const matched = relatedDepartments(question);
     const entry = isAdmissionsQuestion(question);
@@ -384,21 +494,52 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     if (isLibraryQuestion.test(question)) views.unshift({ base: library, area: "institution", limit: 2 });
     if (isDormQuestion.test(question)) views.unshift({ base: dormitory, area: "institution", limit: 2 });
     for (const [base] of matched) views.unshift({ base, area: "department", limit: 2 });
+    const clues = new Map<string,string>();
     const groups = await Promise.all(views.map(async ({ base, area, limit }) => {
       const targets = await getTargets(base, signal);
       const relevant = area === "department" && requestsThesisExamples(question)
         ? targets.filter(target => /졸업\s*(?:논문|작품)/.test(target.title)) : targets;
-      const selected = rankTargets(relevant, question, area, limit);
+      const indexed=coverage.searchKeys(base);
+      for(const [url,text] of indexed) clues.set(url,text);
+      const similarities = entry || requestsThesisExamples(question) ? undefined :
+        await titleMatches(run?.semantic,question,relevant.filter(t=>!t.dynamic).map(t=>menuText(t,indexed.get(t.url))));
+      const selected = rankTargets(relevant, question, area, limit * 3, indexed, similarities);
       if (!selected.length && area === "institution") return [{ title: base === library ? "성암기념중앙도서관" : "엘림생활관", group: "", url: base }];
       return selected;
     }));
-    const targets = [...new Map(groups.flat().map(row => [row.url, row])).values()].slice(0, 6);
-    const read = (await Promise.all(targets.map(target => readTarget(target, signal, question)))).filter((row): row is Bundle => Boolean(row?.passages.length));
+    const first = groups.flatMap((group,i)=>group.slice(0,views[i].limit));
+    const spare = groups.flatMap((group,i)=>group.slice(views[i].limit));
+    const targets = [...new Map([...first,...spare].map(row => [row.url, row])).values()].slice(0, 9);
+    const wanted = Math.min(6,new Set(first.map(row=>row.url)).size);
+    const read:Bundle[] = [];
+    const previews:Bundle[] = [];
+    let attempted = 0;
+    while(read.length<wanted && attempted<targets.length) {
+      const batch=targets.slice(attempted,attempted+wanted-read.length);
+      attempted+=batch.length;
+      const results=await parallel(batch,3,target=>readTarget(target,signal,question));
+      for (const row of results) {
+        if (!row) continue;
+        if (row.passages.some(p => !p.extraction || p.page)) read.push(row);
+        else if (row.notices.length && targets.slice(0, wanted).some(t=>t.url === row.url)) previews.push(row);
+      }
+    }
+    // "Readable" does not mean the requested details were found.
+    const gaps = missingAspects(question, read.flatMap(bundle => bundle.passages));
+    if (gaps.length && attempted < targets.length && !entry && (!run || run.reserve("학교 안내",gaps))) {
+      signal.throwIfAborted();
+      const batch = targets.slice(attempted)
+        .sort((a,b)=>gapScore(b.title,gaps)-gapScore(a.title,gaps)).slice(0,2);
+      attempted += batch.length;
+      const results = await parallel(batch, 2, target => readTarget(target, signal, question));
+      read.push(...results.filter((row): row is Bundle => Boolean(row?.passages.length)));
+    }
+    const guides=entry ? [] : await serviceGuides(question,read,signal);
     await coverage.save();
     return {
-      bundles: [...new Map(read.map(bundle => [bundle.url, bundle])).values()],
+      bundles: [...new Map([...guides,...read,...previews].map(bundle => [bundle.url, bundle])).values()],
       departments: matched.map(([, name]) => name),
-      missed: targets.length - read.length,
+      missed: attempted - read.length,
     };
   }
 

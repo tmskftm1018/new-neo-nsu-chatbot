@@ -1,12 +1,12 @@
 import { load } from "cheerio";
 import { departmentHtmlBoards } from "./department-board-registry.ts";
-import { officialBody, publicHtml, recognizeOfficialImage } from "./documents.ts";
+import { officialBody, publicHtml, recognizeOfficialImage, shouldReadPoster } from "./documents.ts";
 import type { Reader } from "./documents.ts";
 import { noticeLocation, readNsuNotice } from "./nsu-source.ts";
 import type { NsuDocument, NsuEntry, NsuExcludedRow, NsuPage } from "./nsu-source.ts";
 import { departmentBoardUrl, departmentDetailFields, departmentNoticeLocation, parseDepartmentBoard } from "./department-board.ts";
 import { clean, dateFrom, numberFrom, sameOriginLink } from "./html-board-fields.ts";
-import { pdfAttachmentResult } from "./notice-attachment-result.ts";
+import { hangulAttachmentResult, isStructuredFile, pdfAttachmentResult } from "./notice-attachment-result.ts";
 import type { AttachmentResult } from "./notice-attachment-result.ts";
 
 // Local IDs are distinct from the positive IDs of the university CMS.
@@ -186,7 +186,7 @@ export async function readHtmlNotice(board: HtmlBoard, id: number, reader: Reade
   const bundle = officialBody(body.html() ?? "", title, url);
   const bodyRead = bundle.passages.length > 0;
   let imagesRead = 0;
-  if (!bodyRead) {
+  if (shouldReadPoster(bundle)) {
     const images = [...new Set(body.find("img[src]").toArray().flatMap(img => {
       const src = sameOriginLink($(img).attr("src") ?? "", url);
       return src && src.href !== url ? [src.href] : [];
@@ -198,7 +198,9 @@ export async function readHtmlNotice(board: HtmlBoard, id: number, reader: Reade
         bundle.passages.push(...passages);
       } catch { signal.throwIfAborted(); }
     }
-    bundle.notices.push(imagesRead ? "게시글 본문을 이미지 자동 인식으로 읽었어요." : "게시글 본문 미확인");
+    if (imagesRead) bundle.notices.push("게시글 이미지를 자동으로 읽었어요.");
+    else if (!bodyRead) bundle.notices.push("게시글 본문 미확인");
+    else if (images.length) bundle.notices.push("게시글에 포함된 이미지를 읽지 못했어요.");
   }
   const fileLinks = new Map(root.find(fields.files).toArray().flatMap(item => {
     const file = sameOriginLink($(item).attr("href") ?? "", url);
@@ -212,12 +214,15 @@ export async function readHtmlNotice(board: HtmlBoard, id: number, reader: Reade
   const attachmentResults: AttachmentResult[] = [];
   for (const [index, [link, fileName]] of [...fileLinks].entries()) {
     const pdf = /\.pdf$/i.test(fileName);
-    if (index < 8 && pdf) {
+    const structured = isStructuredFile(fileName);
+    if (index < 8 && (pdf || structured)) {
       let imported = null;
       try { imported = await reader.read(link, fileName, signal); }
       catch { signal.throwIfAborted(); }
-      attachmentResults.push(pdfAttachmentResult(fileName, imported));
-      const passages = imported?.passages.filter(passage => passage.page !== undefined) ?? [];
+      const result = structured ? hangulAttachmentResult(fileName, imported) : pdfAttachmentResult(fileName, imported);
+      attachmentResults.push(result);
+      const passages = imported?.passages.filter(passage => structured ? Boolean(passage.locator) : passage.page !== undefined) ?? [];
+      if (structured && imported?.notices.length) bundle.notices.push(...imported.notices);
       if (passages.length) {
         attachmentsRead++;
         bundle.passages.push(...passages.map(passage => ({
@@ -225,9 +230,10 @@ export async function readHtmlNotice(board: HtmlBoard, id: number, reader: Reade
         })));
         continue;
       }
-      retryAttachments ||= !imported;
+      retryAttachments ||= result.state === "unavailable";
+      if (structured && imported?.notices.length) continue;
     } else {
-      attachmentResults.push({ name: fileName, state: pdf ? "limit" : "unsupported" });
+      attachmentResults.push({ name: fileName, state: pdf || structured ? "limit" : "unsupported" });
     }
     bundle.notices.push(fileName + " · 첨부 본문 미확인");
   }

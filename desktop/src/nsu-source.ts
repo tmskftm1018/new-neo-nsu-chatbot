@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { load } from "cheerio";
-import { officialBody, recognizeOfficialImage } from "./documents.ts";
-import type { Bundle, Reader } from "./documents.ts";
+import { officialBody, recognizeOfficialImage, shouldReadPoster } from "./documents.ts";
+import type { Bundle, ImageReadings, Reader } from "./documents.ts";
 import { additionalCmsBoards } from "./nsu-cms-boards.ts";
-import { pdfAttachmentResult } from "./notice-attachment-result.ts";
+import { hangulAttachmentResult, isStructuredFile, pdfAttachmentResult } from "./notice-attachment-result.ts";
 import type { AttachmentResult } from "./notice-attachment-result.ts";
 
 type BoardLocation = { host: string; menu: number; path?: string };
@@ -85,14 +85,13 @@ export function noticeLocation(address: string) {
   return board && Number.isSafeInteger(id) && id > 0 ? { board, id } : undefined;
 }
 
-async function json(host: string, endpoint: string, params: URLSearchParams, signal: AbortSignal) {
+async function json(host: string, endpoint: string, params: URLSearchParams, signal: AbortSignal, maxBytes = 2_500_000) {
   const origin = "https://" + host;
   const response = await fetch(origin + endpoint, {
     method: "POST", body: params, redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8500)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(maxBytes > 2_500_000 ? 20000 : 8500)]),
     headers: { Accept: "application/json, text/plain, */*", "User-Agent": "ContextLens/0.1 (public notice reader)" },
   });
-  const maxBytes = 2_500_000;
   if (!response.ok || !response.body || Number(response.headers.get("content-length")) > maxBytes) {
     await response.body?.cancel();
     throw new Error("NSU did not return a readable response");
@@ -166,8 +165,34 @@ export async function listNsuNotices(boards: readonly Board[], page: number, sig
   return parseNsuList(await json(boards[0].host, listEndpoint, params, signal), new Set(boards.map(board => board.id)));
 }
 
+const publicBody = listedSchema.extend({
+  body: z.string().nullish(), is_private: z.literal(0), is_readable: z.literal(1),
+  is_available: z.literal(1), is_deleted: z.literal(0),
+});
+
+export function parsePublicBodies(value: unknown, boardId: number) {
+  return listSchema.parse(value).list.flatMap(raw => {
+    const row = publicBody.safeParse(raw);
+    if (!row.success || row.data.board_id !== boardId) return [];
+    return [{ entry: fromRow(row.data), html: row.data.body ?? "" }];
+  });
+}
+
+export async function listNsuBodies(board: Board, page: number, signal: AbortSignal) {
+  const params = new URLSearchParams({
+    boardIdList: String(board.id), page: String(page), count: String(pageSize),
+    isAvailable: "1", isDeleted: "0", isPrivate: "0", includeBody: "1", parentBoardContentId: "-1",
+  });
+  return parsePublicBodies(await json(board.host, listEndpoint, params, signal, 12_000_000), board.id);
+}
+
 function attachmentUrl(board: Board, path: string, name: string) {
-  if (!/^board\/(?:[\w.-]+\/)*[\w.-]+(?:\/[\w.-]*)*$/i.test(path.replace(/\/{2,}/g, "/")) || path.split("/").some(part => part === "." || part === "..")) return undefined;
+  if (path.split("/").some(part => part === "." || part === "..")) return undefined;
+  const normalizedPath = path.replace(/\/{2,}/g, "/");
+  if (/^\/_File\/(?:bbs|up_file)\/[\w.-]+(?:\/[\w.-]+)*$/i.test(normalizedPath)) {
+    return new URL(normalizedPath, boardUrl(board)).href;
+  }
+  if (!/^board\/[\w.-]+(?:\/[\w.-]+)*$/i.test(normalizedPath)) return undefined;
   const url = new URL("/api/file/get", boardUrl(board));
   url.searchParams.set("path", path);
   url.searchParams.set("destFilename", name);
@@ -175,7 +200,7 @@ function attachmentUrl(board: Board, path: string, name: string) {
   return url.href;
 }
 
-function bodyImageUrls(html: string, page: string) {
+export function bodyImageUrls(html: string, page: string) {
   const $ = load(html);
   const results = $("img[src]").toArray().flatMap(element => {
     try {
@@ -203,29 +228,47 @@ export async function readNsuNotice(board: Board, id: number, reader: Reader, si
   let attachmentsRead = 0;
   let retryAttachments = false;
   let imagesRead = 0;
+  const readings: ImageReadings = new Map();
   let imageAttempts = 0;
   const recognize = async (link: string, name: string) => {
     if (imageAttempts >= 3) return false;
     imageAttempts++;
     try {
-      const passages = await recognizeOfficialImage(reader, link, url, entry.title, name, signal);
+      const passages = await recognizeOfficialImage(reader, link, url, entry.title, name, signal, readings);
       if (!passages.length) return false;
       imagesRead++;
-      bundle.passages.push(...passages);
+      bundle.passages.push(...passages.filter(p => !bundle.passages.some(old => old.extraction === "ocr" && old.text === p.text)));
       return true;
     } catch { signal.throwIfAborted(); return false; }
   };
-  if (!bodyRead) {
+  // Pipeline one safe document while the current image or attachment is
+  // decoded. The shared document queue still caps concurrent workers at two.
+  // Consume results in publication order and never prefetch skipped files.
+  const pending = new Map<number, Promise<Bundle | null>>();
+  function prefetch(index:number) {
+    const file=attachments[index];
+    if (!file || index>=12 || pending.has(index) || (file.size??0)>8*1024*1024 ||
+      (!/\.pdf$/i.test(file.original_filename) && !isStructuredFile(file.original_filename))) return;
+    const address=attachmentUrl(board,file.url,file.original_filename);
+    if(!address || signal.aborted)return;
+    pending.set(index,Promise.resolve().then(()=>reader.read(address,file.original_filename,signal)).catch(()=>null));
+  }
+  prefetch(0);
+  if (shouldReadPoster(bundle)) {
     const images = bodyImageUrls(detail.body ?? "", url);
     for (const [index, image] of images.slice(0, 3).entries()) await recognize(image, "게시글 이미지 " + (index + 1));
-    bundle.notices.push(entry.title + (imagesRead ? " · 본문은 이미지 자동 인식으로 확인했어요." : " · 게시글 본문 미확인"));
+    if (imagesRead) bundle.notices.push(entry.title + " · 게시글 이미지를 자동으로 읽었어요.");
+    else if (!bodyRead) bundle.notices.push(entry.title + " · 게시글 본문 미확인");
     if (images.length > imagesRead) bundle.notices.push("게시글 이미지 " + (images.length - imagesRead) + "개는 내용을 읽지 못했어요.");
   }
   for (const [index, file] of attachments.entries()) {
+    signal.throwIfAborted();
+    prefetch(index+1);
     const link = attachmentUrl(board, file.url, file.original_filename);
     const pdf = /\.pdf$/i.test(file.original_filename);
+    const structured = isStructuredFile(file.original_filename);
     const image = /\.(?:png|jpe?g|webp)$/i.test(file.original_filename);
-    const skipped = !pdf && !image ? "unsupported"
+    const skipped = !pdf && !image && !structured ? "unsupported"
       : !link ? "invalid-link" : index >= 12 || (file.size ?? 0) > 8 * 1024 * 1024 ? "limit" : undefined;
     if (skipped || !link) {
       attachmentResults.push({ name: file.original_filename, state: skipped ?? "invalid-link" });
@@ -239,18 +282,24 @@ export async function readNsuNotice(board: Board, id: number, reader: Reader, si
       else bundle.notices.push(file.original_filename + " · 첨부 이미지 인식 미확인");
       continue;
     }
-    let imported: Bundle | null = null;
-    try { imported = await reader.read(link, file.original_filename, signal); }
-    catch { signal.throwIfAborted(); }
-    const pages = imported?.passages.filter(passage => passage.page !== undefined) ?? [];
-    attachmentResults.push(pdfAttachmentResult(file.original_filename, imported));
-    if (!pages.length) {
-      retryAttachments ||= !imported;
-      bundle.notices.push(file.original_filename + " · PDF 내용 미확인");
+    const imported=await pending.get(index) ?? null;
+    pending.delete(index);
+    signal.throwIfAborted();
+    const result = structured ? hangulAttachmentResult(file.original_filename, imported) : pdfAttachmentResult(file.original_filename, imported);
+    attachmentResults.push(result);
+    const passages = imported?.passages.filter(passage => structured ? Boolean(passage.locator) : passage.page !== undefined) ?? [];
+    if (structured && imported?.notices.length) bundle.notices.push(...imported.notices);
+    if (!passages.length) {
+      if (result.state==="fields-deferred") {
+        bundle.notices.push(file.original_filename+" · 이미지형 PDF의 날짜와 자격은 관련 질문을 받을 때 분석해요.");
+        continue;
+      }
+      retryAttachments ||= result.state === "unavailable";
+      if (!structured || !imported?.notices.length) bundle.notices.push(file.original_filename + (structured ? " · 첨부 문서 본문 미확인" : " · PDF 내용 미확인"));
       continue;
     }
     attachmentsRead++;
-    bundle.passages.push(...pages.map(passage => ({
+    bundle.passages.push(...passages.map(passage => ({
       ...passage, title: entry.title, publisherUrl: url, fileName: file.original_filename, kind: "official" as const,
     })));
   }

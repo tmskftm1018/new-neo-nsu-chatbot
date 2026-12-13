@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DEFAULT_MODEL, AppError } from "./providers.ts";
+import { DEFAULT_MODEL, ModelUnavailableError } from "./providers.ts";
 import type { HistoryItem, SettingsInput } from "./contracts.ts";
 
 type Settings = { model: string; gemini?: string; tavily?: string };
@@ -59,12 +59,12 @@ export function createStore(directory: string, secrets: SecretStore) {
     return connection();
   }
 
-  async function credentials() {
+  async function credentials(includeSearch = true) {
     const { gemini, tavily, model } = state.settings;
-    if (!gemini) throw new AppError("설정에서 Gemini API 키를 연결해 주세요.");
+    if (!gemini) throw new ModelUnavailableError("설정에서 Gemini API 키를 연결해 주세요.");
     try {
-      return { model, gemini: await secrets.unprotect(gemini), tavily: tavily ? await secrets.unprotect(tavily) : "" };
-    } catch { throw new AppError("저장한 API 키를 읽을 수 없어요. 설정에서 키를 다시 입력해 주세요."); }
+      return { model, gemini: await secrets.unprotect(gemini), tavily: includeSearch && tavily ? await secrets.unprotect(tavily) : "" };
+    } catch { throw new ModelUnavailableError("저장한 API 키를 읽을 수 없어요. 설정에서 키를 다시 입력해 주세요."); }
   }
 
   function history() { return state.history.filter(isCampusHistory); }

@@ -2,6 +2,10 @@
 
 남서울대학교의 공개 공지와 공식 안내를 찾아 원문과 함께 보여주는 Windows 데스크톱 프로젝트입니다. 본교, 학과, 입학처, 도서관, 생활관의 공개 자료를 사용합니다.
 
+**발표 준비** · [성능 비교와 발표 흐름](docs/benchmark/README.md) · [문항별 판정과 공식 근거](docs/benchmark/results.md) · [차트용 CSV](docs/benchmark/summary.csv) · [실험 기준](docs/benchmark/protocol.md)
+
+학교가 운영하는 서비스와 구분되는 학생 개발 프로젝트입니다. 로그인한 개인의 성적이나 합격 여부는 조회할 수 없습니다.
+
 ## 실행
 
 공개본은 Windows에서 Node.js 24와 Microsoft Edge로 실행할 수 있습니다. 저장소 루트에서 실행합니다.
@@ -15,12 +19,15 @@ npm run local
 
 앱의 **API 연결 설정**에서 본인의 Gemini 키와 필요 시 Tavily 키를 입력합니다. 앱의 샘플과 지원 게시판의 기본 목록 조회는 키 없이 사용할 수 있습니다.
 
+의미 검색에 쓰는 E5 모델은 `npm run setup:embeddings`로 별도 다운로드합니다. 모델과 사전 수집한 검색 색인은 저장소에 포함하지 않았습니다. 새 설치에서의 수집 범위와 속도는 실험 PC와 다를 수 있습니다. 빌드 후 `npm run smoke:offline`으로 샘플 동작을 점검할 수 있습니다.
+
 ## 소스 구성
 
 - `desktop/src/renderer`는 질문, 답변 기록, 공식 근거를 보여주는 React 화면입니다.
 - `desktop/src/campus-catalog.ts`와 게시판별 수집 코드는 학교가 공개한 목록과 글을 읽습니다.
 - `desktop/src/documents.ts`는 웹 본문, PDF 쪽, 이미지 OCR에서 근거를 추출합니다.
 - `desktop/src/actions.ts`와 `providers.ts`는 조사 흐름과 모델 연결을 처리합니다.
+- `desktop/src/retrieval.ts`, `answer-review.ts`, `agency-research.ts`는 관련 구절 선택, 근거 검증, 외부 공식 기관 보완 조사를 담당합니다.
 - `desktop/test`는 공식 근거 확인과 날짜·출처 판정에 대한 테스트를 담습니다.
 
 ## 데이터 처리

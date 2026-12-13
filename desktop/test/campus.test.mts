@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { campusSourceTier } from "../src/campus-source-policy.ts";
 import { pdfAttachmentResult } from "../src/notice-attachment-result.ts";
 import { createCampusCatalog, scanBoard } from "../src/campus-catalog.ts";
+import type { CampusCatalog } from "../src/campus-catalog.ts";
 import { readLatestScopedNotices } from "../src/campus-info.ts";
 import { htmlBoards, htmlBoardUrl, htmlNoticeLocation, parseHtmlBoardPage, readHtmlNotice } from "../src/campus-html-boards.ts";
 import { readExplicitExtendedDeadline, readExplicitSchoolSchedule, runNotice } from "../src/agent.ts";
@@ -14,6 +15,7 @@ import { sampleDependencies } from "../src/fixtures.ts";
 import { officialBody } from "../src/documents.ts";
 import { boardUrl, noticeLocation, nsuBoards, parseNsuList } from "../src/nsu-source.ts";
 import type { NsuEntry } from "../src/nsu-source.ts";
+import { readWorkStudyApplication } from "../src/work-study-application.ts";
 
 const board = nsuBoards[0];
 const signal = new AbortController().signal;
@@ -251,7 +253,7 @@ test("department notice searches stay on the named board and list recent notices
   assert.deepEqual(recent?.sources.map(source => source.url), [boardUrl(nursing, 3), boardUrl(nursing, 2), boardUrl(nursing, 1)]);
   assert.equal(await readLatestScopedNotices(catalog, { ...input, verify: true }, signal), undefined);
   const topic = await catalog.search("실습 공지", signal, "간호학과 실습 공지 알려줘");
-  assert.equal(topic.bundles.length, 2);
+  assert.deepEqual(topic.bundles.map(bundle => bundle.title), [latest.title, older.title]);
   assert.deepEqual(keywords, [undefined, "실습"]);
 });
 
@@ -275,16 +277,115 @@ test("an image-only extension gives a deadline without running a model when the 
   const text = "04 신청기간 2026.11.16.(월) ~ 12.4.(금) 23시까지 기한엄수";
   const passage = { id: "", url: "https://www.nsu.ac.kr/api/file/get?path=html_editor/sample.png", publisherUrl: url,
     kind: "official" as const, extraction: "ocr" as const, title, text, ocrDeadlineLines: [text] };
-  const catalog = { async search(query: string) {
+  const bundle = { title, url, passages: [passage], links: [], notices: [] };
+  const post = { title, url, posted: "2026-11-12", bodyRead: false, bundle };
+  const entry = { ...row(1), title, posted: post.posted, boardId: 3 };
+  const catalog: Pick<CampusCatalog, "search"> = { async search(query, _signal, _scope, options) {
     assert.equal(query, "국가근로 2026 겨울방학 연장");
-    return { bundles: [{ title, url, passages: [passage], links: [], notices: [] }] };
+    assert.deepEqual(options?.boardIds, [3]);
+    assert.equal(options?.accepts?.(entry), true);
+    assert.equal(options?.accepts?.({ ...entry, title: title.replace("희망자", "희망근로지") }), false);
+    return { bundles: [bundle], recentPosts: [post] };
   } };
   const input = { kind: "text" as const, seen: "unknown" as const, text: "남서울대 2026년 겨울방학 국가근로 연장 공지의 최종 신청 마감 날짜와 시각은?" };
-  const result = await readExplicitExtendedDeadline(catalog, input, signal);
+  const result = await readExplicitExtendedDeadline(catalog, input, signal, winter);
   assert.equal(result?.items[0].status, "supported");
   assert.match(result?.items[0].reason ?? "", /2026년 12월 4일 23:00/);
   assert.equal(result?.items[0].evidence[0].publisherUrl, url);
-  assert.equal(await readExplicitExtendedDeadline(catalog, { ...input, text: input.text + " 신청 방법도 알려줘." }, signal), undefined);
+  assert.equal(await readExplicitExtendedDeadline(catalog, { ...input, text: input.text + " 신청 방법도 알려줘." }, signal, winter), undefined);
+  assert.equal(await readExplicitExtendedDeadline(catalog, { ...input, text: input.text.replace("국가근로", "국가근로 희망근로지") }, signal, winter), undefined);
   passage.ocrDeadlineLines = [];
-  assert.equal(await readExplicitExtendedDeadline(catalog, input, signal), undefined);
+  const partial = await readExplicitExtendedDeadline(catalog, input, signal, winter);
+  assert.deepEqual(partial?.items.map(item => [item.label, item.status]), [["마감일", "supported"], ["마감 시각", "unknown"]]);
+  assert.match(partial?.items[0].reason ?? "", /공식 공지 제목에서 확인한 마감일은 2026년 12월 4일/);
+  assert.equal(partial?.items[0].evidence[0].url, url);
+  assert.doesNotMatch(JSON.stringify(partial), /23:00|23시/);
+  passage.text = text.replace("12.4.", "12.5.");
+  passage.ocrDeadlineLines = [passage.text];
+  const disagreement = await readExplicitExtendedDeadline(catalog, input, signal, winter);
+  assert.equal(disagreement?.items[0].status, "unknown");
+  assert.doesNotMatch(JSON.stringify(disagreement), /2026년 12월 (?:4|5)일|23:00/);
+  const changed = { ...post, title: title.replace("기간연장 ~12.4.(금)", "기간정정"), posted: "2026-12-05", bundle: undefined,
+    url: url.replace("106167", "106168") };
+  const newer = await readExplicitExtendedDeadline({ async search() { return { bundles: [bundle], recentPosts: [post, changed] }; } },
+    input, signal, winter);
+  assert.equal(newer?.items[0].status, "unknown");
+  assert.equal(newer?.items[0].evidence[0].url, changed.url);
+});
+
+test("a school board outage can reuse recently read evidence from the same scoped search", async () => {
+  const academic = nsuBoards.find(board => board.menu === 187)!;
+  const entry = { ...row(9), id: 106368, boardId: academic.id, title: "2027-1학기 복학신청 안내", posted: "2026-11-20" };
+  const url = boardUrl(academic, entry.id);
+  let listStatus: "live" | "down" | "empty" = "live";
+  let reads = 0;
+  const catalog = createCampusCatalog(undefined, sampleDependencies().reader, {
+    async list() {
+      if (listStatus === "down") throw Error("Temporary failure");
+      return { entries: listStatus === "live" ? [entry] : [], total: listStatus === "live" ? 1 : 0, rejected: 0 };
+    },
+    async read() {
+      reads++;
+      return { entry, bundle: officialBody("<p>신청기간 2027년 1월 4일 ~ 2027년 1월 29일</p>", entry.title, url),
+        bodyRead: true, attachments: 0, attachmentsRead: 0, imagesRead: 0, retryAttachments: false };
+    },
+  });
+  const query = "2027학년도 1학기 복학";
+  const options = { boardIds: [academic.id], keyword: "복학" };
+  assert.deepEqual((await catalog.search(query, signal, query, options)).bundles.map(bundle => bundle.url), [url]);
+  listStatus = "down";
+  assert.deepEqual((await catalog.search(query, signal, query, options)).bundles.map(bundle => bundle.url), [url]);
+  listStatus = "empty";
+  assert.deepEqual((await catalog.search(query, signal, query, options)).bundles, []);
+  assert.equal(reads, 1);
+});
+
+test("a joined work-study question broadens the official search and confirms the student application row", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "contextlens-work-study-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const scholarship = nsuBoards.find(board => board.id === 3)!;
+  const first = { ...row(81), boardId: scholarship.id, title: "2027-1학기 국가근로장학금 1차신청", posted: "2026-11-20" };
+  const closed = { ...first, id: 80, title: "2026-2학기 국가근로장학금 3차 신청", posted: "2026-10-01" };
+  const unrelated = { ...first, id: 82, title: "2026 겨울방학 국가근로 희망근로지 신청", posted: "2026-12-06" };
+  const dates = "신청기간 2026. 11. 24.(화) 09:00 ~ 학생 신청 . 2027.1. 7.(2) 18:00";
+  const documents = "서류 제출 및 2026. 11. 24.(화) 09:00 ~ 가구원 동의 2027. 1. 14.(목) 18:00";
+  const searched: string[] = [];
+  const read: number[] = [];
+  let useConfirmedDates = true;
+  const catalog = createCampusCatalog(directory, sampleDependencies().reader, {
+    async list(boards, _page, _signal, keyword) {
+      assert.deepEqual(boards, [scholarship]);
+      searched.push(keyword!);
+      const entries = keyword === "국가근로장학금" ? [unrelated, closed] : [first, closed];
+      return { entries, total: entries.length, rejected: 0 };
+    },
+    async read(board, id) {
+      read.push(id);
+      const entry = id === first.id ? first : closed;
+      const url = boardUrl(board, id);
+      const bundle = officialBody("", entry.title, url);
+      if (id === first.id) bundle.passages.push({
+        id: "", title: entry.title, text: dates + " " + documents, kind: "official",
+        extraction: "ocr", publisherUrl: url, url: "https://www.nsu.ac.kr/api/file/get?path=html_editor/sample.png",
+        ocrDeadlineLines: useConfirmedDates ? [dates, documents] : [documents],
+      });
+      return { entry, bundle, bodyRead: false, attachments: 0, attachmentsRead: 0, retryAttachments: false, imagesRead: id === first.id ? 1 : 0 };
+    },
+  });
+  const input = { kind: "text" as const, text: "국가근로장학금신청", seen: "unknown" as const };
+  const result = await readWorkStudyApplication(catalog, input, signal, winter);
+  assert.deepEqual(searched, ["국가근로장학금", "국가근로"]);
+  assert.deepEqual(read, [closed.id, first.id]);
+  assert.equal(result?.title, first.title);
+  assert.equal(result?.schedule?.start, "2026년 11월 24일 09:00");
+  assert.equal(result?.schedule?.end, "2027년 1월 7일 18:00");
+  assert.equal(result?.schedule?.status, "접수 기간");
+  assert.equal(result?.schedule?.evidence[0].publisherUrl, boardUrl(scholarship, first.id));
+
+  useConfirmedDates = false;
+  first.modified = "2026-12-07";
+  const unconfirmed = await readWorkStudyApplication(catalog, input, signal, winter);
+  assert.equal(unconfirmed?.schedule?.status, "신청 기간 확인 필요");
+  assert.equal(unconfirmed?.schedule?.end, undefined);
+  assert.equal(unconfirmed?.schedule?.evidence[0].url, boardUrl(scholarship, first.id));
 });

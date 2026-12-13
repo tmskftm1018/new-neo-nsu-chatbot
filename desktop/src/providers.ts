@@ -6,11 +6,13 @@ export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const hitSchema = z.object({ url: z.string().max(2048), title: z.string().max(300).default("") });
 export type Hit = z.infer<typeof hitSchema>;
 export type Providers = {
-  ask<T>(prompt: string, schema: z.ZodType<T, unknown>, signal: AbortSignal, tokens?: number): Promise<T>;
-  search(query: string, signal: AbortSignal): Promise<Hit[]>;
+  ask<T>(prompt: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>, signal: AbortSignal, tokens?: number): Promise<T>;
+  onUsage?: (tokens: number) => void;
+  search(query: string, signal: AbortSignal, domains?: string[]): Promise<Hit[]>;
 };
 
 export class AppError extends Error {}
+export class ModelUnavailableError extends AppError {}
 
 function statusError(service: string, status: number) {
   if ([429, 432, 433, 434].includes(status)) return new AppError(`${service} 사용 한도에 도달했어요. 한도가 다시 열리면 시도해 주세요.`);
@@ -34,22 +36,30 @@ async function providerRequest(url: string, headers: Record<string, string>, bod
 
 export function createProviders(settings: { gemini: string; tavily: string; model: string }): Providers {
   return {
-    async ask<T>(prompt: string, schema: z.ZodType<T, unknown>, signal: AbortSignal, tokens = 2_200) {
+    async ask<T>(prompt: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>, signal: AbortSignal, tokens = 2_200) {
       const data = await providerRequest(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`, { "x-goog-api-key": settings.gemini }, {
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         generationConfig: { responseMimeType: "application/json", maxOutputTokens: tokens, temperature: 0.2 },
-      }, signal, "Gemini");
+      }, signal, "Gemini").catch(error => {
+        signal.throwIfAborted();
+        if (error instanceof AppError) throw new ModelUnavailableError(error.message);
+        if (error instanceof SyntaxError) throw new ModelUnavailableError("AI 응답 형식을 확인할 수 없어요.");
+        throw error;
+      });
+      const tokensUsed = data?.usageMetadata?.totalTokenCount;
+      if (Number.isSafeInteger(tokensUsed) && tokensUsed > 0) this.onUsage?.(tokensUsed);
       const parts: Array<{ text?: string; thought?: boolean }> = data?.candidates?.[0]?.content?.parts ?? [];
       try {
         const result = schema.safeParse(JSON.parse(parts.filter(part => !part.thought).map(part => part.text ?? "").join("")));
         if (result.success) return result.data;
       } catch { /* Report invalid output consistently. */ }
-      throw new AppError("AI 응답 형식을 확인할 수 없어서 이번 조사를 중단했어요.");
+      throw new ModelUnavailableError("AI 응답 형식을 확인할 수 없어서 이번 조사를 중단했어요.");
     },
-    async search(query, signal) {
+    async search(query, signal, domains) {
       const data = await providerRequest("https://api.tavily.com/search", { Authorization: `Bearer ${settings.tavily}` }, {
-        query, search_depth: "basic", max_results: 10, include_answer: false, include_raw_content: false, auto_parameters: false, exclude_domains: excludedDomains,
+        query, search_depth: "basic", max_results: 10, include_answer: false, include_raw_content: false, auto_parameters: false,
+        ...(domains?.length ? { include_domains: domains } : { exclude_domains: excludedDomains }),
       }, signal, "Tavily");
       if (!Array.isArray(data?.results)) return [];
       return data.results.flatMap((item: unknown) => {

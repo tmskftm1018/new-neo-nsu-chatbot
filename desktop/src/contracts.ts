@@ -34,6 +34,7 @@ export const noticeInputSchema = z.object({
   kind: z.enum(["text", "public", "kakao"]),
   seen: z.enum(["direct", "forwarded", "unknown"]).default("unknown"),
   verify: z.boolean().optional(),
+  previousId: z.string().uuid().optional(),
   postedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   attachment: z.object({ name: bounded(180), bytes: z.instanceof(ArrayBuffer).refine(data => data.byteLength > 0 && data.byteLength <= 8 * 1024 * 1024) }).optional(),
 });
@@ -43,20 +44,25 @@ export type NoticeInput = z.infer<typeof noticeInputSchema>;
 export type SettingsInput = z.infer<typeof settingsSchema>;
 export type EvidenceRef = z.infer<typeof evidenceRef>;
 export type Status = z.infer<typeof status>;
-export type Evidence = { title: string; url?: string; publisherUrl?: string; fileName?: string; page?: number; externalPdf?: boolean; quote: string; translation?: string; kind: "official" | "source" | "user"; extraction?: "ocr"; ocrDeadlineLines?: string[]; postedAt?: string; modifiedAt?: string };
+export type PdfOcrField = { role: "period" | "deadline" | "eligibility"; label: string; value: string };
+export type Evidence = { title: string; url?: string; publisherUrl?: string; fileName?: string; page?: number; locator?: string; externalPdf?: boolean; quote: string; translation?: string; kind: "official" | "source" | "user"; extraction?: "ocr"; ocrDeadlineLines?: string[]; pdfOcrField?: PdfOcrField; postedAt?: string; modifiedAt?: string };
 export type Claim = { id: string; label: string; claim: string; status: Status; reason: string; evidence: Evidence[] };
 export type Eligibility = ({ kind: "enrolled"; value: boolean } | { kind: "year"; value: number }) & { evidence: Evidence };
-export type NoticeSchedule = { start?: string; end?: string; status: string; revision?: string; evidence: Evidence[] };
-export type NoticeResult = { kind: "notice"; title: string; checkedAt: string; items: Claim[]; conditions: Eligibility[]; applyUrl?: string; notes: string[]; schedule?: NoticeSchedule };
+export type NoticeSchedule = { start?: string; end?: string; originalEnd?: string | null; status: string; revision?: string; evidence: Evidence[] };
+export type AgencyGuide = { agency: string; topic: string; field: string; evidence: Evidence[]; };
+export type NoticeResult = { agencyGuide?: AgencyGuide; kind: "notice"; title: string; checkedAt: string; items: Claim[]; conditions: Eligibility[]; applyUrl?: string; notes: string[]; schedule?: NoticeSchedule };
 export type CampusInfoResult = {
+  agencyGuide?: AgencyGuide;
   kind: "campus-info"; title: string; checkedAt: string; question: string;
   format: z.infer<typeof campusAnswerSchema>["format"];
-  sections: { heading: string; text: string; evidence: Evidence[] }[];
+  sections: { heading: string; text: string; evidence: Evidence[]; period?: Omit<NoticeSchedule,"evidence"> }[];
   sources: { url: string; label: string }[];
   guidePages?: { title: string; url: string; page: number; pdf?: boolean }[];
   followUp?: string; notes: string[]; scopeLabel?: string;
 };
-export type HistoryItem = { id: string; result: NoticeResult | CampusInfoResult };
+export type ResearchStats = { pdfTextOnly?:number; reusedAI?:number; reused?:number; timings?:{ school:number; agency:number; model:number }; external?: { decision: string; pages: number }; stage: string; boards: number; pages: number; modelCalls: number; webCalls: number; elapsed: number; tokens?: number; embedding?: "local" | "fallback"; extraSearches?: string[]; passages?: number; review?: {total:number;kept:number;filtered:number;filled:number} };
+export type HistoryItem = { id: string; result: NoticeResult | CampusInfoResult;
+  turn?: { question: string; resolved: string; parentId?: string }; stats?: ResearchStats };
 export type Connection = { gemini: boolean; tavily: boolean; model: string };
 export type Outcome<T> = { ok: true; value: T } | { ok: false; message: string };
 export type CampusBoardStatus = {
@@ -65,6 +71,12 @@ export type CampusBoardStatus = {
   restricted: number; untitled: number; deleted?: number;
   attachments: number; attachmentsInAttemptedPosts: number; attachmentsRead: number; imagesRead: number;
   attachmentsAreMinimum?: boolean;
+  indexedBodies?: number;
+  indexedImages?: number;
+  remainingBodies?: number;
+  remainingImages?: number;
+  outsideNumbering?: number;
+  lastAttemptFailed?: boolean;
 };
 export type CampusMenuStatus = {
   title: string; url: string; group: string;
@@ -75,12 +87,13 @@ export type CampusSiteStatus = {
   name: string; url: string; checkedAt?: string; note?: string; menus: CampusMenuStatus[];
 };
 export type DesktopApi = {
+  progress(): Promise<Outcome<ResearchStats | null>>;
   settings(): Promise<Outcome<Connection>>;
   saveSettings(input: SettingsInput): Promise<Outcome<Connection>>;
   notice(input: NoticeInput): Promise<Outcome<HistoryItem>>;
   campusStatus(): Promise<Outcome<CampusBoardStatus[]>>;
-  refreshCampus(): Promise<Outcome<CampusBoardStatus[]>>;
-  guideCoverage(task?: "scan" | "read"): Promise<Outcome<CampusSiteStatus[]>>;
+  refreshCampus(task?: "bodies" | "images"): Promise<Outcome<CampusBoardStatus[]>>;
+  guideCoverage(task?: "scan" | "read" | "retry"): Promise<Outcome<CampusSiteStatus[]>>;
   sample(mode?: "campus"): Promise<Outcome<HistoryItem>>;
   cancel(): Promise<Outcome<null>>;
   history(): Promise<Outcome<HistoryItem[]>>;

@@ -1,37 +1,55 @@
+import { createAgencyMemo } from "./agency-memo.ts";
+import { supplementFromAgency } from "./agency-research.ts";
+import type { Bundle, Passage, Reader } from "./documents.ts";
+import { createVectorSearch } from "./semantic-search.ts";
+import { investigation } from "./investigation.ts";
+import { readApplicationBrief } from "./application-brief.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { safeWebUrl } from "../../lib/verification.ts";
 import { noticeInputSchema, settingsSchema } from "./contracts.ts";
-import type { Evidence, HistoryItem, Outcome } from "./contracts.ts";
+import { canContinue, resolveTurn } from "./conversation.ts";
+import type { Evidence, HistoryItem, Outcome, ResearchStats } from "./contracts.ts";
 import { readExplicitExtendedDeadline, readExplicitSchoolSchedule, runNotice } from "./agent.ts";
-import { publicPdf, reader } from "./documents.ts";
+import { publicHtml, publicPdf, reader } from "./documents.ts";
 import { sampleCampusInfo, sampleNotice } from "./fixtures.ts";
-import { AppError, createProviders } from "./providers.ts";
+import { AppError, ModelUnavailableError, createProviders } from "./providers.ts";
 import type { Providers } from "./providers.ts";
 import type { ContextStore } from "./store.ts";
 import { createCampusCatalog } from "./campus-catalog.ts";
-import { isNoticeRequest, privateGradeAnswer, readLatestScopedNotices, runCampusInfo } from "./campus-info.ts";
+import { isNoticeRequest, privateCampusRecordAnswer, readLatestScopedNotices, runCampusInfo } from "./campus-info.ts";
 import { createCampusInfoSources, officialCampusUrl } from "./campus-info-sources.ts";
 import { readableCampusHistory } from "./campus-info-history.ts";
+import { readWorkStudyApplication } from "./work-study-application.ts";
+import { readExplicitRevisedNotice } from "./notice-revisions.ts";
+import { readGraduateAdmissions } from "./graduate-admissions.ts";
 
 type Handler = (...input: unknown[]) => Promise<unknown> | unknown;
 
-export function createActions(store: ContextStore, directory: string, providersFor = createProviders) {
+export function createActions(store: Omit<ContextStore, "readStore">, directory?: string, providersFor = createProviders,
+  sources?: { catalog: ReturnType<typeof createCampusCatalog>; guides: ReturnType<typeof createCampusInfoSources>; agencyReader?: Pick<Reader,"read"> }) {
   const { addHistory, connection, credentials, history, removeHistory, updateSettings } = store;
-  const campus = createCampusCatalog(directory, reader);
-  const guides = createCampusInfoSources(reader, undefined, directory);
+  const catalog = sources?.catalog ?? createCampusCatalog(directory, reader);
+  const guideIndex = sources?.guides ?? createCampusInfoSources(reader, undefined, directory);
+  const vectorSearch = directory ? createVectorSearch(directory) : undefined;
   const handlers = new Map<string, Handler>();
   const allowedDocumentLinks = new Map<string, Set<number>>();
   let active: AbortController | null = null;
+  let progress: ResearchStats | null = null;
+  let started = 0;
+  const agencyMemo=createAgencyMemo();
+  let geminiRetryAt = 0;
+  const snapshot = () => progress ? { ...progress, elapsed: Date.now() - started } : null;
 
   function handle(action: string, callback: Handler) { handlers.set(action, callback); }
 
   function linksOf(result: HistoryItem["result"]) {
     const proof = (item: Evidence) => [{ url: item.url, page: item.page }, { url: item.publisherUrl }];
-    if (result.kind === "campus-info") return [...result.sources, ...result.sections.flatMap(section => section.evidence.flatMap(proof)),
+    const external = result.agencyGuide?.evidence.flatMap(proof) ?? [];
+    if (result.kind === "campus-info") return [...external, ...result.sources, ...result.sections.flatMap(section => section.evidence.flatMap(proof)),
       ...(result.guidePages ?? []).map(entry => ({ url: entry.url, page: entry.pdf ? entry.page : undefined }))];
     return [
-      ...result.items.flatMap(item => item.evidence.flatMap(proof)), ...result.conditions.flatMap(condition => proof(condition.evidence)), { url: result.applyUrl },
+      ...external, ...result.items.flatMap(item => item.evidence.flatMap(proof)), ...result.conditions.flatMap(condition => proof(condition.evidence)), { url: result.applyUrl },
       ...(result.schedule?.evidence.flatMap(proof) ?? []),
     ];
   }
@@ -57,10 +75,10 @@ export function createActions(store: ContextStore, directory: string, providersF
     const timer = setTimeout(() => controller.abort(new AppError("조사 시간이 길어졌어요. 조건을 좁혀 다시 시도해 주세요.")), 130_000);
     active = controller;
     try { return await run(controller.signal); }
-    finally { clearTimeout(timer); active = null; }
+    finally { clearTimeout(timer); active = null; progress = null; }
   }
 
-  async function save(result: HistoryItem["result"], privateInput = false): Promise<HistoryItem> {
+  async function save(result: HistoryItem["result"], privateInput = false, turn?: HistoryItem["turn"]): Promise<HistoryItem> {
     const id = randomUUID();
     allowLinks(result);
     const persisted = privateInput && result.kind === "notice" ? {
@@ -69,55 +87,146 @@ export function createActions(store: ContextStore, directory: string, providersF
       items: result.items.map(item => ({ ...item, claim: "", reason: "", evidence: item.evidence.filter(proof => proof.kind !== "user") })),
       notes: ["기록에는 공식 조사 결과만 저장했어요."],
     } : result;
-    await addHistory({ id, result: persisted });
-    return { id, result };
+    const stats = snapshot();
+    const metadata = { ...(turn && !privateInput ? { turn } : {}), ...(stats ? { stats: { ...stats, stage: "완료" } } : {}) };
+    await addHistory({ id, result: persisted, ...metadata });
+    return { id, result, ...metadata };
   }
 
   function registerActions() {
+    handle("progress", snapshot);
     handle("settings", connection);
-    handle("save-settings", input => updateSettings(settingsSchema.parse(input)));
+    handle("save-settings", async input => {
+      const settings = settingsSchema.parse(input);
+      const response = await updateSettings(settings);
+      agencyMemo.clear();
+      if (settings.gemini !== undefined || settings.model) geminiRetryAt = 0;
+      return response;
+    });
     handle("history", () => {
       const items = history().map(item => item.result.kind === "campus-info" ? { ...item, result: readableCampusHistory(item.result) } : item);
       for (const { result } of items) allowLinks(result);
       return items;
     });
-    handle("remove", async id => { await removeHistory(z.string().uuid().parse(id)); return null; });
-    handle("campus-status", () => campus.status());
-    handle("refresh-campus", () => research(signal => campus.refresh(signal)));
+    handle("remove", async id => { await removeHistory(z.string().uuid().parse(id)); agencyMemo.clear(); return null; });
+    handle("campus-status", () => catalog.status());
+    handle("refresh-campus", raw => {
+      const task = z.enum(["bodies", "images"]).optional().parse(raw);
+      return research(signal => catalog.refresh(signal, { task }));
+    });
     handle("guide-coverage", raw => {
-      const task = z.enum(["scan", "read"]).optional().parse(raw);
-      return task ? research(signal => guides.updateCoverage(task, signal)) : guides.coverageStatus();
+      const task = z.enum(["scan", "read", "retry"]).optional().parse(raw);
+      return task ? research(signal => guideIndex.updateCoverage(task, signal)) : guideIndex.coverageStatus();
     });
     handle("notice", raw => research(async signal => {
-      const input = noticeInputSchema.parse(raw);
-      const privateGrade = privateGradeAnswer(input);
-      if (privateGrade) return save(privateGrade);
-      const deadline = await readExplicitExtendedDeadline(campus, input, signal);
-      if (deadline) return save(deadline);
-      const schedule = await readExplicitSchoolSchedule(campus, input, signal);
-      if (schedule) return save(schedule);
-      const latest = await readLatestScopedNotices(campus, input, signal);
-      if (latest) return save(latest);
+      const rawInput = noticeInputSchema.parse(raw);
+      const stats: ResearchStats = { stage: "질문을 분석하고 있어요", boards: 0, pages: 0, modelCalls: 0, webCalls: 0, elapsed: 0 };
+      const timings={school:0,agency:0,model:0};
+      stats.timings=timings;
+      const run = investigation(stats, vectorSearch?.(signal,state=>{stats.embedding=state;}));
+      progress = stats;
+      started = Date.now();
+      const previous = rawInput.previousId && canContinue(rawInput) ? history().find(item => item.id === rawInput.previousId) : undefined;
+      if (rawInput.previousId && !previous) throw new AppError("이전 질문을 찾을 수 없어요. 새 질문으로 다시 보내 주세요.");
+      const turn = canContinue(rawInput) ? { question: rawInput.text, ...resolveTurn(rawInput.text, previous) } : undefined;
+      const input = { ...rawInput, text: turn?.resolved ?? rawInput.text };
       let configured: Promise<Providers> | undefined;
-      const connected = () => configured ??= credentials().then(providersFor);
+      const connected = () => configured ??= credentials().then(providersFor).then(provider => {
+        provider.onUsage = n => { stats.tokens = (stats.tokens ?? 0) + n; };
+        return provider;
+      });
       const providers: Providers = {
         async ask(...args) {
+          if (Date.now() < geminiRetryAt) throw new ModelUnavailableError("Gemini 사용 한도로 잠시 요청을 쉬고 있어요. 확인할 수 있는 공식 자료를 먼저 보여드려요.");
           const provider = await connected();
-          return provider.ask(...args);
+          stats.stage = args[0].startsWith("추가 조사 판단") ? "외부 기관 자료가 더 필요한지 판단하고 있어요" : args[0].startsWith("사용자가 확인하려는") ? "확인할 항목을 정리하고 있어요" : "답변과 인용 근거를 대조하고 있어요";
+          const requestedAt=Date.now();
+          stats.modelCalls++;
+          try { return await provider.ask(...args); }
+          catch (error) {
+            if (error instanceof ModelUnavailableError && error.message.includes("사용 한도")) geminiRetryAt = Date.now() + 60_000;
+            throw error;
+          } finally { timings.model+=Date.now()-requestedAt; }
         },
         async search(...args) {
           const provider = await connected();
+          stats.stage = "보충할 공식 자료를 검색하고 있어요";
+          stats.webCalls++;
           return provider.search(...args);
         },
       };
-      if (!isNoticeRequest(input)) return save(await runCampusInfo(guides, providers, input.text, signal, undefined, campus));
-      return save(await runNotice(reader, providers, input, signal, undefined, {
-        search: (query, abort) => campus.search(query, abort, input.kind === "text" ? input.text : query),
+      const images: Passage[] = [];
+      const finish = async (result: HistoryItem["result"], confidential = false) => {
+        signal.throwIfAborted();
+        const schoolDone=Date.now();
+        timings.school=schoolDone-started;
+        const keys=connection();
+        if (!confidential && keys.gemini) {
+          await supplementFromAgency({ input, result, stats, signal, images, providers, tavily:keys.tavily,
+            reader:sources?.agencyReader ?? reader, memo:agencyMemo, remainingMs:130_000-(Date.now()-started) });
+        }
+        signal.throwIfAborted();
+        timings.agency=Date.now()-schoolDone;
+        return save(result, confidential, turn);
+      };
+      const pages = new Set<string>();
+      function track<T extends { bundles: Bundle[] }>(found: T) {
+        for (const row of found.bundles) {
+          if(!pages.has(row.url) && images.length<12) images.push(...row.passages.filter(p=>p.extraction==="ocr").slice(0,2));
+          pages.add(row.url);
+        }
+        stats.pages = pages.size;
+        return found;
+      }
+      const campus: typeof catalog = {
+        ...catalog,
+        async search(query, abort, scope, options) {
+          stats.stage = stats.boards++ ? "다른 공지도 확인하고 있어요" : "학교 게시판과 첨부 자료를 찾고 있어요";
+          return track(await catalog.search(query, abort, scope, { ...options, intent: turn?.resolved ?? query, run }));
+        },
+        async latest(query, abort) {
+          const found = await catalog.latest(query, abort);
+          if (found) { stats.boards++; track(found); }
+          return found;
+        },
+      };
+      const guides: typeof guideIndex = {
+        ...guideIndex,
+        async search(query, abort) {
+          stats.stage = "학교와 학과의 공식 자료를 읽고 있어요";
+          return track(await guideIndex.search(query, abort, run));
+        },
+      };
+      const privateRecord = privateCampusRecordAnswer(input);
+      if (privateRecord) return save(privateRecord);
+      stats.stage = "질문에 맞는 공식 자료를 찾고 있어요";
+      const graduate = await readGraduateAdmissions(input, publicHtml, reader, signal);
+      if (graduate) return finish(graduate);
+      const brief = await readApplicationBrief(campus, input, signal);
+      if (brief) return finish(brief);
+      const deadline = await readExplicitExtendedDeadline(campus, input, signal);
+      if (deadline) return finish(deadline);
+      const revised = await readExplicitRevisedNotice(campus, input, signal);
+      if (revised) return finish(revised);
+      const workStudy = await readWorkStudyApplication(campus, input, signal);
+      if (workStudy) return finish(workStudy);
+      const schedule = await readExplicitSchoolSchedule(campus, input, signal);
+      if (schedule) return finish(schedule);
+      const latest = await readLatestScopedNotices(campus, input, signal);
+      if (latest) return finish(latest);
+      if (!isNoticeRequest(input)) return finish(await runCampusInfo(guides, providers, input.text, signal, undefined, campus, run));
+      const result = await runNotice(reader, providers, input, signal, undefined, {
+        search: (query, abort, _scope, options) => campus.search(query, abort, input.kind === "text" ? input.text : query, options),
         direct: async (url, abort) => {
           const notice = await campus.direct(url, abort);
           return notice === undefined ? await guides.direct(url, abort) ?? undefined : notice;
         },
-      }, connection().tavily), input.kind === "kakao" || Boolean(input.attachment));
+      }, connection().tavily, run).catch(error => {
+        signal.throwIfAborted();
+        if (!(error instanceof ModelUnavailableError) || input.kind !== "text" || input.verify || input.attachment) throw error;
+        return runCampusInfo(guides, { async ask() { throw error; } }, input.text, signal, undefined, campus, run);
+      });
+      return finish(result, input.kind === "kakao" || Boolean(input.attachment));
     }));
     handle("sample", mode => research(async signal => save(await (mode === "campus" ? sampleCampusInfo(signal) : sampleNotice(signal)))));
     handle("cancel", () => { active?.abort(); return null; });
@@ -134,7 +243,7 @@ export function createActions(store: ContextStore, directory: string, providersF
     handle("open", async (raw, pageValue) => {
       const url = safeWebUrl(z.string().max(2048).parse(raw));
       const page = z.number().int().positive().optional().parse(pageValue);
-      const menu = url && !page && officialCampusUrl(url) && await guides.hasLink(url);
+      const menu = url && !page && officialCampusUrl(url) && await guideIndex.hasLink(url);
       if (!url || (!allowedDocumentLinks.has(url) && !menu) || (page && !allowedDocumentLinks.get(url)?.has(page))) throw new AppError("조사에서 확인한 주소만 열 수 있어요.");
       return page ? `${url}#page=${page}` : url;
     });
