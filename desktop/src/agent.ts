@@ -1,3 +1,4 @@
+import {programScope} from "./program-scope.ts";
 import { checkedRefs,conflictingProofs,reviewText } from "./answer-review.ts";
 import type { Investigation } from "./investigation.ts";
 import { planQuestion } from "./question-plan.ts";
@@ -115,6 +116,8 @@ export async function readExplicitSchoolSchedule(
   const checksPublishedTime = /마감/.test(input.text) && /시각|시간|(?:몇|\d{1,2})\s*시/.test(input.text) && /학교\s*공지|공식|원문/.test(input.text);
   if (input.kind !== "text" || input.verify || input.attachment || questionsOutsideDates.test(input.text) ||
     (asksVerification && !checksPublishedTime) || /상담|필요|수강\s*신청도|언제까지.{0,10}어디/.test(input.text)) return undefined;
+  // A topic alone can imply its schedule. An explicit non-date request cannot.
+  if (/서류|신청서|증명서|상태|준비물|규정|처리|사유|장소|출력|제출|절차|학적|명단|본문|제목/.test(input.text)) return undefined;
   const scope = academicNoticeRequest(input.text, checkedAt);
   if (!scope || (!requestsNoticePeriod(input.text) && !checksPublishedTime && scope.topic !== "복학")) return undefined;
   const accepts = (entry: { title: string }) => sameAcademicNoticeTitle(entry.title, scope);
@@ -182,9 +185,10 @@ export async function runNotice(reader: Reader, providers: Providers, input: Not
   const scope = campus && input.kind === "text" && !input.attachment ? academicNoticeRequest(input.text, checkedAt) : undefined;
   const seasonal = plainCampusQuestion ? seasonalNoticeRequest(input.text,checkedAt) : undefined;
   const fixedScope = scope ?? seasonal;
-  const query = fixedScope?.query ?? plan.query;
+  const program = plainCampusQuestion && !fixedScope ? programScope(input.text) : undefined;
+  const query = fixedScope?.query ?? (program ? [program.topic,input.text.match(/20\d{2}\s*(?:학년도|년)?\s*[-.]?\s*[12]\s*학기/)?.[0]].filter(Boolean).join(" ") : plan.query);
   const scopedBundles = (sources: Bundle[]) => scope ? academicNoticeBundles(sources, scope) :
-    seasonal ? sources.filter(bundle => officialCampusUrl(bundle.url) && sameSeasonalNoticeTitle(bundle.title, seasonal)) : sources;
+    seasonal ? sources.filter(bundle => officialCampusUrl(bundle.url) && sameSeasonalNoticeTitle(bundle.title, seasonal)) : program ? sources.filter(b=>program.accepts(b.title)) : sources;
   const campusQueries = new Set<string>();
   const revisionPosts = new Map<string, RecentPost>();
   const revisionQuestion = input.kind === "text" && !input.verify && !input.attachment &&
@@ -198,12 +202,12 @@ export async function runNotice(reader: Reader, providers: Providers, input: Not
     if (!campus || !term || campusQueries.has(key) || campusQueries.size >= 2) return false;
     campusQueries.add(key);
     const localSources = await campus.search(term, signal, term, {
-      exclude: used, listCandidates: revisionQuestion, keyword: seasonal?.keyword,
-      accepts: seasonal ? ({ title }) => sameSeasonalNoticeTitle(title, seasonal) : scope ? ({ title })=>sameAcademicNoticeTitle(title,scope) : undefined,
+      exclude: used, listCandidates: revisionQuestion, keyword: seasonal?.keyword ?? program?.topic,
+      accepts: seasonal ? ({ title }) => sameSeasonalNoticeTitle(title, seasonal) : scope ? ({ title })=>sameAcademicNoticeTitle(title,scope) : program ? ({title})=>program.accepts(title) : undefined,
     });
     nextCandidates = Boolean(localSources.more);
     for (const post of localSources.recentPosts ?? []) {
-      if (!seasonal || sameSeasonalNoticeTitle(post.title, seasonal)) revisionPosts.set(post.url, post);
+      if ((!seasonal || sameSeasonalNoticeTitle(post.title, seasonal))&&(!program||program.accepts(post.title))) revisionPosts.set(post.url, post);
     }
     const previous = bundles.length;
     for (const bundle of scopedBundles(localSources.bundles)) {
@@ -227,7 +231,7 @@ export async function runNotice(reader: Reader, providers: Providers, input: Not
     if (!query || searches >= 2 || !useWebSearch) return false;
     searches++;
     const candidateHits = await providers.search(campus ? `남서울대학교 ${query}` : query, signal);
-    const hits = campus ? candidateHits.filter(hit => officialCampusUrl(hit.url)) : candidateHits;
+    const hits = campus ? candidateHits.filter(hit => officialCampusUrl(hit.url)&&(!program||program.accepts(hit.title))) : candidateHits;
     const sourceReader: Reader = campus ? {
       ...reader,
       async read(address, title, abort) {

@@ -1,5 +1,7 @@
 # New Neo 남서울대 챗봇
 
+[추가 문항 실패 분석과 개선 후 재시험](docs/benchmark/follow-up.md) · 2026년 12월 15일
+
 남서울대학교의 공개 공지와 공식 안내를 찾아 원문과 함께 보여주는 Windows 데스크톱 프로젝트입니다. 본교, 학과, 입학처, 도서관, 생활관의 공개 자료를 사용합니다.
 
 **발표 준비** · [성능 비교와 발표 흐름](docs/benchmark/README.md) · [문항별 판정과 공식 근거](docs/benchmark/results.md) · [차트용 CSV](docs/benchmark/summary.csv) · [실험 기준](docs/benchmark/protocol.md)

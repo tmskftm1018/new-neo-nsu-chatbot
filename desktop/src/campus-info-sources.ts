@@ -59,7 +59,7 @@ export function asksAdmissionGuideOverview(question: string) {
 }
 const thesis = /졸업\s*(?:논문|작품|시험|인증)|논문\s*(?:제목|주제|목록|예시)/;
 const examples = /제목|주제|목록|예시|사례|뭐가\s*있|어떤\s*(?:논문|작품)/;
-export const requestsThesisExamples = (question: string) => thesis.test(question) && examples.test(question);
+export const requestsThesisExamples = (question: string) => thesis.test(question) && examples.test(question.replace(/(?:이?메일|전자우편|파일|메시지|게시글|공지)\s*제목/g, ""));
 
 export function officialCampusUrl(address: string) {
   try {

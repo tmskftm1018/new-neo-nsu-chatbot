@@ -33,6 +33,9 @@ export type RecentPost = { title: string; url: string; posted: string; bodyRead:
 type CampusAnswer = { more?:boolean; bundles: Bundle[]; note?: string; recentPosts?: RecentPost[] };
 type SearchOptions = {
   boardIds?: readonly number[];
+  // Extend to a small number of exact, indexed title matches only. Never
+  // broadcast a student's query across the entire department catalogue.
+  discoverTitles?: (entry:NsuEntry)=>boolean;
   keyword?: string;
   accepts?: (entry: NsuEntry, indexedBodyHit?:boolean, semanticHit?:boolean) => boolean;
   exclude?: ReadonlySet<string>;
@@ -164,7 +167,8 @@ function extractTerms(query: string) {
 function rank(entry: NsuEntry, terms: string[], years: string[], semester: string | undefined, remote: boolean) {
   const title = compact(entry.title);
   const term = academicTerm(entry.title, true);
-  const titleYears: string[] = entry.title.match(/20\d{2}/g) ?? [];
+  const abbreviated = entry.title.match(/^(?:\[[^\]]{1,20}\]\s*)?(\d{2})\s*-\s*[12]\s*학기/);
+  const titleYears: string[] = entry.title.match(/20\d{2}/g) ?? (abbreviated ? ["20"+abbreviated[1]] : []);
   if (years.length && titleYears.length && !years.some(year => titleYears.includes(year))) return -1;
   const titleSemesters = term ? [term.semester] : [...entry.title.matchAll(/([12])\s*학기/g)].map(match => match[1]);
   if (semester && titleSemesters.length && !titleSemesters.includes(semester)) return -1;
@@ -405,6 +409,14 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
   async function search(query: string, signal: AbortSignal, scopeQuestion = query, options?: SearchOptions): Promise<CampusAnswer> {
     const catalog = await load();
     const { boards: scopedBoards, terms, recent } = noticeScope(query, scopeQuestion);
+    if (options?.discoverTitles && !options.boardIds && !relatedDepartments(scopeQuestion).length &&
+        !/입학처|도서관|생활관|기숙사|학과|대학원/.test(scopeQuestion)) {
+      const ids = catalog.listings.flatMap(l => l.entries.filter(options.discoverTitles!)).sort(newest);
+      for (const id of [...new Set(ids.map(r=>r.boardId))].slice(0,3)) {
+        const board=boardById.get(id);
+        if(board && !scopedBoards.includes(board)) scopedBoards.push(board);
+      }
+    }
     const boards = options?.boardIds ? scopedBoards.filter(board => options.boardIds!.includes(board.id)) : scopedBoards;
     if (!boards.length) return { bundles: [], note: "요청한 학과의 별도 공지 게시판은 아직 앱에서 목록을 직접 확인할 수 없어요." };
     if (!terms.length && !recent) return { bundles: [], note: "남서울대 공지에서 찾을 사업명이나 주제를 더 구체적으로 적어 주세요." };

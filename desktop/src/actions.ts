@@ -1,3 +1,4 @@
+import { readNoticeDetails } from "./notice-details.ts";
 import { createAgencyMemo } from "./agency-memo.ts";
 import { supplementFromAgency } from "./agency-research.ts";
 import type { Bundle, Passage, Reader } from "./documents.ts";
@@ -202,6 +203,8 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       stats.stage = "질문에 맞는 공식 자료를 찾고 있어요";
       const graduate = await readGraduateAdmissions(input, publicHtml, reader, signal);
       if (graduate) return finish(graduate);
+      const details = await readNoticeDetails(campus,input,signal);
+      if (details) return finish(details);
       const brief = await readApplicationBrief(campus, input, signal);
       if (brief) return finish(brief);
       const deadline = await readExplicitExtendedDeadline(campus, input, signal);

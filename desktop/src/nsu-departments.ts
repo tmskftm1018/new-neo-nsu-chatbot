@@ -53,9 +53,18 @@ export const departments: readonly (readonly [string, string, ...string[]])[] = 
 export function relatedDepartments(question: string) {
   const compact = (value: string) => normalized(value).replace(/[^\p{L}\p{N}]/gu, "");
   const value = compact(question).replace(/컴소과|컴소학과/g, "컴퓨터소프트웨어학과");
-  return departments.filter(([, ...names]) => names.some(name => {
-    const key = compact(name);
-    const root = key.replace(/학과$|학부$/, "");
-    return value.includes(key) || (root.length >= 3 && value.includes(root));
-  })).slice(0, 2);
+  // A shorter department name embedded in another name is not a second
+  // department. Keep it when the question actually names both separately.
+  const hits = departments.flatMap(([url,...names]) => names.flatMap(name => {
+    const key=compact(name), root=key.replace(/학과$|학부$/,"");
+    return [key,...(root.length>=3?[root]:[])].flatMap(token=>{
+      const spans=[];
+      for(let i=value.indexOf(token);i>=0;i=value.indexOf(token,i+1))
+        spans.push({url,start:i,end:i+token.length});
+      return spans;
+    });
+  }));
+  const chosen=new Set(hits.filter(h=>!hits.some(p=>p.start<=h.start&&p.end>=h.end&&
+    (p.start<h.start||p.end>h.end))).map(h=>h.url));
+  return departments.filter(([url])=>chosen.has(url)).slice(0,2);
 }

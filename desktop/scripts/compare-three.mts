@@ -87,11 +87,16 @@ if(mode==="compare"){
  }
 }
 if(mode==="app"){
+ // Optional subset for a separate follow-up. The source list and the privacy
+ // exclusion above still apply. Never merge these runs with the first run.
+ const subset=process.argv[4]?.split(",");
+ if(subset?.some(id=>!qs.some((q:any)=>q.id===id)))throw Error("excluded or unknown question");
  const profile=join(dir,'profile');mkdirSync(profile,{recursive:true});
  for(const file of ["nsu-notices.json","nsu-body-index.json","nsu-guide-coverage.json","nsu-vectors-v1.json"]){
  if(!exists(join(profile,file))&&exists(join(src,file)))copyFileSync(join(src,file),join(profile,file));}
  const actions=createActions({...store,history:()=>[],async addHistory(){},credentials:async()=>settings},profile,provider);
  for(const {id,q} of qs){
+ if(subset&&!subset.includes(id))continue;
  if(done(id))continue;
  const start=Date.now(),oldCalls=calls;console.log("start",id);
  const outcome=await actions.invoke("notice",[{kind:"text",text:q,seen:"unknown"}]);

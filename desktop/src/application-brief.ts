@@ -25,7 +25,7 @@ function bodyProofs(bundle: Bundle): Evidence[] {
   );
 }
 
-function headerConflict(row: Evidence) {
+export function headerConflict(row: Evidence) {
   const title = academicTerm(row.title, true);
   const header =
     /^\s*[\[【(]?\s*(20\d{2})\s*(?:학년도|년)?\s*[-.]?\s*([12])\s*학기.{0,35}?(?:안내|공고|신청서)/.exec(row.quote);

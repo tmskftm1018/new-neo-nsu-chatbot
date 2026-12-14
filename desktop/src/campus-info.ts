@@ -1,3 +1,4 @@
+import {pairedValues} from "./paired-values.ts";
 import {applicationFocus} from "./application-focus.ts";
 import {covers} from "./agency-policy.ts";
 import {completeLabelled,checkedRefs,clarification,conflictingProofs,orderAndCheck,reviewText,sameTerm} from "./answer-review.ts";
@@ -458,6 +459,13 @@ export async function runCampusInfo(
     return result;
   }
 
+  const pair = !academic && !admission && !seasonal && !examples && !related.departments.length &&
+    pairedValues(question,readable.filter(b=>!noticeBundles.some(n=>n.url===b.url)));
+  if(pair){
+    result.title=pair.heading;
+    result.sections=[{...pair,heading:"공식 원문"}];
+    return result;
+  }
   const context = await researchContext(readable, [], question, 15, "",run);
   const contacts = officialContactSections(question, context.passages);
   if (contacts.length && planQuestion(question).fields.every(field=>field==="연락처")) {
