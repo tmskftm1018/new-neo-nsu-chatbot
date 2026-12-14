@@ -1,0 +1,194 @@
+[
+  {
+    "id": "U01",
+    "category": "도서관",
+    "q": "2026년 2학기 기말고사 때 남서울대 자유열람실 24시간 개방은 며칠부터 며칠까지였어?",
+    "expect": [
+      "11월 23일",
+      "12월 10일"
+    ],
+    "locator": "운영기간",
+    "source": "https://nsulib.nsu.ac.kr/bbs/content/1_23158?subject_code=1&mId=105070100",
+    "title": "2026학년도 2학기 기말고사 기간 자유열람실 24시간 개방 운영 안내"
+  },
+  {
+    "id": "U02",
+    "category": "도서관",
+    "q": "남서울대 도서관 2026년 AI 기반 독서지도 프로그램은 총 몇 회고 회차당 몇 명을 받아?",
+    "expect": [
+      "총 4회",
+      "회차당 20명"
+    ],
+    "locator": "첫 문단과 대상",
+    "source": "https://nsulib.nsu.ac.kr/bbs/content/1_23073?subject_code=1&mId=105070100",
+    "title": "🦐2026 '초연결사회, AI 기반 독서지도' 프로그램 안내 및 신청 🦐"
+  },
+  {
+    "id": "U03",
+    "category": "도서관",
+    "q": "남서울대 2026년 2학기 북스타그램은 포스터 말고 공지 본문 기준 몇 호에서 하고 몇 명을 모집했어?",
+    "expect": [
+      "9403-2호",
+      "10명"
+    ],
+    "locator": "장소 정정과 대상",
+    "source": "https://nsulib.nsu.ac.kr/bbs/content/1_22972?subject_code=1&mId=105070100",
+    "title": "🍁2026학년도 2학기 '북스타그램' 안내 및 모집🍁"
+  },
+  {
+    "id": "U04",
+    "category": "도서관",
+    "q": "남서울대 도서관 2026년 12월 DBpia AI 교육 중 대학생 대상 수업은 며칠이고 몇 시부터 몇 시까지야?",
+    "expect": [
+      "12월 23일",
+      "10:00~11:00"
+    ],
+    "locator": "교육표 대학생 행",
+    "source": "https://nsulib.nsu.ac.kr/bbs/content/1_23172?subject_code=2&mId=105070200",
+    "title": "[누리미디어] DBpia 12월 이용교육 안내(DBpia, DBpia AI, Citeasy)"
+  },
+  {
+    "id": "U05",
+    "category": "학사·장학",
+    "q": "남서울대 2026년 2학기 등록금 분납 3차 고지서는 언제 몇 시부터 출력할 수 있었고 납부 마지막 날은 언제야?",
+    "expect": [
+      "10월 20일 13:00",
+      "10월 22일"
+    ],
+    "locator": "분할 납부 3차 가·다",
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=187&board_content_id=103996",
+    "title": "【공고】2026. 2학기 등록금 납부 안내(분납3차 포함)"
+  },
+  {
+    "id": "U06",
+    "category": "학사·장학",
+    "q": "남서울대 2026년 2학기 수강철회는 최대 몇 과목까지 가능하고 필수과목도 철회돼?",
+    "expect": [
+      "2과목 이내",
+      "필수교과목 철회 불가"
+    ],
+    "locator": "철회신청 과목 수",
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=187&board_content_id=103418",
+    "title": "2026.2학기 수강과목 철회 안내"
+  },
+  {
+    "id": "U07",
+    "category": "학사·장학",
+    "q": "남서울대 2027년 1학기 학자금대출 사전신청은 언제 몇 시부터였고 대출 심사는 언제부터 시작돼?",
+    "expect": [
+      "2026년 11월 24일 09:00",
+      "본신청 기간부터 심사"
+    ],
+    "locator": "사전신청 일정과 하단 유의사항",
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=106357",
+    "title": "2027-1학기 학자금대출 사전신청 안내"
+  },
+  {
+    "id": "U08",
+    "category": "학사·장학",
+    "q": "남서울대 2027년도 한국지도자육성장학재단 일반장학생 교내 추천에서 매 정규학기 최소 이수학점과 전체 백분율 최저 기준은?",
+    "expect": [
+      "매 정규학기 12학점 이상",
+      "전체 학기 85점 이상"
+    ],
+    "locator": "지원대상",
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=105833",
+    "title": "2027년도 한국지도자육성장학재단 일반장학생 선발안내 (~11/4까지)"
+  },
+  {
+    "id": "U09",
+    "category": "본교 일반",
+    "q": "2026년 11월 남서울대 경력관리시스템 패치 작업 시간대와 접속에 어떤 영향이 있었는지 알려줘.",
+    "expect": [
+      "17:00~18:00",
+      "간헐적 접속 불가"
+    ],
+    "locator": "일시와 증상",
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=106611",
+    "title": "우리대학 경력관리시스템 패치 작업 안내(2026-11-30)"
+  },
+  {
+    "id": "U10",
+    "category": "본교 일반",
+    "q": "남서울대 2026년 12월 3일 교내 인터넷 중단 공지에서 작업 시간대와 교체하는 장비가 뭐야?",
+    "expect": [
+      "18:00~21:00",
+      "디도스 보안장비"
+    ],
+    "locator": "일시와 내용",
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=106395",
+    "title": "교내 네트워크 일시 중단 안내(2026-12-03)"
+  },
+  {
+    "id": "U11",
+    "category": "본교 일반",
+    "q": "남서울대 제6회 성암·화정 국제 한국어 말하기 대회 본선은 며칠 몇 시에 시작했고 어디서 했어?",
+    "expect": [
+      "12월 7일 10:00",
+      "학생복지회관 지하 1층 소극장"
+    ],
+    "locator": "본선 일시와 장소",
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=104846",
+    "title": "제 6회 NSU 성암·화정 국제 한국어 말하기 대회 / The 6th NSU Seongam-Hwajeong International Korean Speech Contest (Call for Application)"
+  },
+  {
+    "id": "U12",
+    "category": "학과·생활관",
+    "q": "남서울대 치위생학과의 2026년 12월 자아성장 심화 집단상담 장소랑 N+ 마일리지가 궁금해.",
+    "expect": [
+      "학생복지회관 3층 컨설팅룸",
+      "36점"
+    ],
+    "locator": "장소와 혜택",
+    "source": "https://dentalhygiene.nsu.ac.kr/?m1=page_board_detail&menu_id=1022&board_content_id=106601",
+    "title": "자아성장 심화 집단상담"
+  },
+  {
+    "id": "U13",
+    "category": "학과·생활관",
+    "q": "남서울대 2026년 2학기 엘림채플 2회차 온라인 수강 마감과 첫 대면 수업 시작이 각각 며칠 몇 시야?",
+    "expect": [
+      "9월 23일 23:59",
+      "11월 2일 18:00"
+    ],
+    "locator": "2회차와 5회차",
+    "source": "https://elimdorm.nsu.ac.kr/?m1=page_board_detail&menu_id=28&board_content_id=14096",
+    "title": "2026-2학기 엘림생활관 오리엔테이션 및 엘림채플 수강방법"
+  },
+  {
+    "id": "U14",
+    "category": "학과·생활관",
+    "q": "남서울대 글로벌한국어문화학과 2026년 겨울방학 한국어 UP 동아리는 총 몇 번 모이고 몇 시에 시작해?",
+    "expect": [
+      "6회",
+      "오전 10시 30분"
+    ],
+    "locator": "활동 일시",
+    "source": "https://gkc.nsu.ac.kr/?m1=page_board_detail&menu_id=3986&board_content_id=106637",
+    "title": "[공지] 겨울방학 한국어 UP 동아리 모집 안내"
+  },
+  {
+    "id": "U15",
+    "category": "학과·생활관",
+    "q": "남서울대 부동산학과 학생차량 주차 안내에서 무거운 짐 때문에 교내에 차를 가져오려면 어디에 최소 며칠 전에 신청해야 해?",
+    "expect": [
+      "학생지원처",
+      "근무일 기준 최소 3일 전"
+    ],
+    "locator": "정문출입소 출입신청서 작성",
+    "source": "https://land.nsu.ac.kr/?m1=page_board_detail&menu_id=1432&board_content_id=103484",
+    "title": "학생차량 교내 출입 및 주차 관련 협조사항 안내"
+  },
+  {
+    "id": "U16",
+    "category": "학과·생활관",
+    "q": "남서울대 유통마케팅학과 2026년 추계학술발표대회에서 아이디어 챌린지와 졸업논문 발표는 각각 몇 시였어?",
+    "expect": [
+      "10:00",
+      "14:00"
+    ],
+    "locator": "주요 일정",
+    "source": "https://md.nsu.ac.kr/?m1=page_board_detail&menu_id=1285&board_content_id=106216",
+    "title": "[유통마케팅학과] 2026학년도 추계학술발표대회 개최 안내"
+  }
+]
