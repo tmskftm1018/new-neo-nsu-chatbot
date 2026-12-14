@@ -1,0 +1,214 @@
+[
+  {
+    "id": "U01",
+    "link": false,
+    "ms": 27702,
+    "calls": 2,
+    "web": 0,
+    "tokens": 8296,
+    "review": {
+      "total": 1,
+      "kept": 0,
+      "filtered": 1,
+      "filled": 0
+    },
+    "modelWarning": false,
+    "grade": "MM",
+    "note": "자유열람실 운영 기간을 답하지 못했다. 자료 목록에 장학 공지가 섞였고 추가 검색 주제는 ‘신청 기간’이었다."
+  },
+  {
+    "id": "U02",
+    "link": true,
+    "ms": 10686,
+    "calls": 1,
+    "web": 0,
+    "tokens": 4679,
+    "review": {
+      "total": 1,
+      "kept": 0,
+      "filtered": 1,
+      "filled": 0
+    },
+    "modelWarning": false,
+    "grade": "MM",
+    "note": "독서지도 공지가 목록에 있었지만 검증을 통과한 답변이 없어 횟수와 인원이 빠졌다."
+  },
+  {
+    "id": "U03",
+    "link": false,
+    "ms": 10133,
+    "calls": 1,
+    "web": 0,
+    "tokens": 0,
+    "review": null,
+    "modelWarning": true,
+    "grade": "MM",
+    "note": "Gemini 일시 오류 후 북스타그램을 소개하는 다른 게시판의 글만 발췌했다. 호실과 인원이 빠졌다."
+  },
+  {
+    "id": "U04",
+    "link": false,
+    "ms": 20155,
+    "calls": 3,
+    "web": 0,
+    "tokens": 8109,
+    "review": null,
+    "modelWarning": false,
+    "grade": "MM",
+    "note": "같은 달 DBpia의 다른 수업을 근거로 골랐다. 수업 날짜와 시간을 확정하지 못했다."
+  },
+  {
+    "id": "U05",
+    "link": true,
+    "ms": 12226,
+    "calls": 2,
+    "web": 0,
+    "tokens": 672,
+    "review": null,
+    "modelWarning": true,
+    "grade": "WM",
+    "note": "Gemini 일시 오류 후 3차 안내와 2차 출력일인 9월 28일 13시를 구분 없이 발췌했다. 납부 마지막 날은 빠졌다."
+  },
+  {
+    "id": "U06",
+    "link": false,
+    "ms": 5835,
+    "calls": 1,
+    "web": 0,
+    "tokens": 830,
+    "review": null,
+    "modelWarning": false,
+    "grade": "MM",
+    "note": "학사공지 목록만 연결했다. 철회 가능한 과목 수와 필수과목 제한이 빠졌다."
+  },
+  {
+    "id": "U07",
+    "link": true,
+    "ms": 21754,
+    "calls": 3,
+    "web": 1,
+    "tokens": 2950,
+    "review": null,
+    "modelWarning": false,
+    "grade": "MM",
+    "note": "내부 인용에 두 정답이 있었지만 신청 기간의 양 끝을 확인하지 못했다는 문구만 두 번 표시했다."
+  },
+  {
+    "id": "U08",
+    "link": true,
+    "ms": 33391,
+    "calls": 2,
+    "web": 0,
+    "tokens": 9401,
+    "review": {
+      "total": 1,
+      "kept": 0,
+      "filtered": 1,
+      "filled": 0
+    },
+    "modelWarning": false,
+    "grade": "MM",
+    "note": "장학재단 공지는 있었지만 검증에서 답변 후보가 빠져 학점과 백분율을 제시하지 못했다."
+  },
+  {
+    "id": "U09",
+    "link": true,
+    "ms": 14460,
+    "calls": 2,
+    "web": 0,
+    "tokens": 5365,
+    "review": {
+      "total": 1,
+      "kept": 0,
+      "filtered": 1,
+      "filled": 0
+    },
+    "modelWarning": false,
+    "grade": "MM",
+    "note": "경력관리시스템 공지는 있었지만 검증에서 답변 후보가 빠져 시간대와 접속 영향이 누락됐다."
+  },
+  {
+    "id": "U10",
+    "link": false,
+    "ms": 19383,
+    "calls": 2,
+    "web": 0,
+    "tokens": 6088,
+    "review": null,
+    "modelWarning": false,
+    "grade": "WW",
+    "note": "질문은 2026년 12월 3일이었다. 2025년 1월 2일의 작업 시간과 장비를 모두 일치로 표시했다."
+  },
+  {
+    "id": "U11",
+    "link": false,
+    "ms": 56797,
+    "calls": 4,
+    "web": 0,
+    "tokens": 10206,
+    "review": null,
+    "modelWarning": true,
+    "grade": "MM",
+    "note": "같은 대회의 다른 게시글에 두 값이 인용됐으나 일시와 장소를 모두 확인 불가로 표시했다."
+  },
+  {
+    "id": "U12",
+    "link": true,
+    "ms": 380,
+    "calls": 0,
+    "web": 0,
+    "tokens": 0,
+    "review": null,
+    "modelWarning": false,
+    "grade": "CM",
+    "note": "학생복지회관 3층 컨설팅룸을 정확히 안내했다. 마일리지 점수는 빠졌다."
+  },
+  {
+    "id": "U13",
+    "link": true,
+    "ms": 15408,
+    "calls": 1,
+    "web": 0,
+    "tokens": 0,
+    "review": null,
+    "modelWarning": true,
+    "grade": "MM",
+    "note": "다른 일정의 끝부분과 수강 유의사항을 발췌했다. 표시된 날짜에는 회차가 없어 두 항목 모두 연결할 수 없었다."
+  },
+  {
+    "id": "U14",
+    "link": true,
+    "ms": 13246,
+    "calls": 2,
+    "web": 0,
+    "tokens": 3337,
+    "review": null,
+    "modelWarning": false,
+    "grade": "CC",
+    "note": "총 6회와 오전 10시 30분을 모두 답했다."
+  },
+  {
+    "id": "U15",
+    "link": true,
+    "ms": 3488,
+    "calls": 1,
+    "web": 0,
+    "tokens": 0,
+    "review": null,
+    "modelWarning": true,
+    "grade": "CC",
+    "note": "발췌문에서 학생지원처와 근무일 기준 최소 3일 전을 모두 확인할 수 있었다."
+  },
+  {
+    "id": "U16",
+    "link": true,
+    "ms": 27576,
+    "calls": 3,
+    "web": 1,
+    "tokens": 9019,
+    "review": null,
+    "modelWarning": false,
+    "grade": "MC",
+    "note": "아이디어 챌린지 시각은 확인하지 못했다. 졸업논문 발표는 14시로 정확히 답했다."
+  }
+]
