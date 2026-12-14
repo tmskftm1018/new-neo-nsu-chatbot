@@ -1,3 +1,4 @@
+import { noticeScopeGuard } from "./notice-scope.ts";
 import { titleMatches } from "./semantic-search.ts";
 import { titleText } from "./vector-format.ts";
 import { alternateTopic, gapScore, gapsFor } from "./investigation.ts";
@@ -184,7 +185,7 @@ function noticeScope(query: string, scopeQuestion = query) {
   const locations = departments.map(([address]) => new URL(address));
   const asksDormitory = /기숙사|생활관|엘림/.test(scopeQuestion);
   const asksAdmissionBoard = /입학처|입학안내/.test(scopeQuestion);
-  const asksLibraryBoard = /도서관|성암기념중앙도서관/.test(scopeQuestion);
+  const asksLibraryBoard = /도서관|열람실|도서대출/.test(scopeQuestion);
   const libraryCategory = /학술\s*공지/.test(scopeQuestion) ? "2" : /일반\s*공지/.test(scopeQuestion) ? "1" : undefined;
   const departmentCategory = /학과\s*소식/.test(scopeQuestion) ? "news" : /학사\s*공지/.test(scopeQuestion) ? "academic" : undefined;
   if (asksDormitory) locations.push(new URL("https://elimdorm.nsu.ac.kr/"));
@@ -200,6 +201,7 @@ function noticeScope(query: string, scopeQuestion = query) {
   if (departmentCategory) scopeTerms.push(...(departmentCategory === "news" ? ["학과", "소식"] : ["학사"]));
   if (/일반\s*게시판/.test(scopeQuestion)) scopeTerms.push("일반");
   const terms = extractTerms(query).filter(term => !scopeTerms.includes(compact(term)));
+  if (terms.includes("수강철회")) terms.push("수강과목철회");
   const recent = !terms.length && /공지|공고|게시판|소식/.test(query) &&
     (locations.length > 0 || asksAdmissionBoard || asksLibraryBoard || /최신|최근/.test(query));
   const namedCmsBoards = nsuBoards.filter(board => locations.some(location =>
@@ -473,6 +475,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     }
     const { hits: byBody, relevant } = bodyMatcher(focus ?? query, corpus);
     const intent = options?.intent ?? query;
+    const guard = noticeScopeGuard(intent);
     const run = options?.run;
     const semanticPool = recent || options?.keyword || options?.periodOrder || options?.listCandidates || !run?.semantic
       ? [] : [...candidates.values()].filter(e=>{
@@ -482,7 +485,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       }).sort(newest);
     const similar = await titleMatches(run?.semantic,intent,semanticPool.map(e=>e.title));
     const semanticIds = new Set(semanticPool.filter(e=>similar.has(titleText(e.title))).map(keyOf));
-    const eligible = [...candidates.values()].filter(entry => selected.has(entry.boardId) &&
+    const eligible = [...candidates.values()].filter(entry => selected.has(entry.boardId) && guard.validTitle(entry.title) &&
       (!options?.accepts || options.accepts(entry,byBody.has(keyOf(entry)),semanticIds.has(keyOf(entry)))) && !options?.exclude?.has(entryUrl(entry)));
     const narrowed = options?.narrowTitles?.(eligible);
     const periodOrder = options?.periodOrder;
@@ -505,7 +508,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       const batch = ranked.slice(documents.length,documents.length+wanted-readable);
       const results = await parallel(batch, 2, async ({entry}) => {
         const doc = await readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry, matches.get(keyOf(entry)), run, options?.methodOnly);
-        if (!doc || (narrowed && !narrowed(doc.entry))) return;
+        if (!doc || (narrowed && !narrowed(doc.entry)) || !guard.validBundle(doc.bundle)) return;
         const semanticHit = semanticIds.has(keyOf(entry)) && doc.entry.title === entry.title;
         const subject = supplementary.get(keyOf(entry));
         if (doc.entry.boardId !== entry.boardId || doc.entry.id !== entry.id) return;

@@ -1,3 +1,4 @@
+import { noticeScopeGuard } from "./notice-scope.ts";
 import { labelledSections } from "./application-brief.ts";
 import { sourceOf } from "./context-chunks.ts";
 import type { Evidence, CampusInfoResult, EvidenceRef } from "./contracts.ts";
@@ -27,10 +28,12 @@ export function uniqueProofs(values: Evidence[]) {
   ];
 }
 export function checkedRefs(refs: EvidenceRef[], passages: Map<string, Passage>, question: string) {
+  const guard=noticeScopeGuard(question);
   return uniqueProofs(
     refs.flatMap((ref) => {
       const e = checkRef(ref, passages);
-      if (!e || (e.kind === "official" && !sameTerm(question, e))) return [];
+      if (!e || (e.kind === "official" && (!sameTerm(question, e) || !guard.validTitle(e.title) ||
+        !guard.validQuote(e.quote)))) return [];
       // A translation is model output, not an additional source of facts.
       if (/[가-힣]/.test(e.quote)) e.translation = undefined;
       return [e];

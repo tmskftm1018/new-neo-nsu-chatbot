@@ -1,3 +1,4 @@
+import { noticeScopeGuard } from "./notice-scope.ts";
 import {pairedValues} from "./paired-values.ts";
 import {applicationFocus} from "./application-focus.ts";
 import {covers} from "./agency-policy.ts";
@@ -267,11 +268,13 @@ export async function runCampusInfo(
     };
     return (await notices.search(question, signal, question, { accepts, narrowTitles:focus?.narrowTitles, methodOnly:focus?.methodOnly })).bundles;
   };
-  const [noticeBundles, related] = await Promise.all([
+  const [candidates, related] = await Promise.all([
     datedNotices(),
     academic || seasonal || rule?.source === "academic" ? Promise.resolve({ bundles: [], departments: [], missed: 0 }) : sources.search(question, signal),
   ]);
-  const unique = new Map(related.bundles.map(bundle => [bundle.url, bundle]));
+  const guard = noticeScopeGuard(question);
+  const noticeBundles = candidates.filter(guard.validBundle);
+  const unique = new Map(related.bundles.filter(b=>admission || examples || guard.validBundle(b)).map(bundle => [bundle.url, bundle]));
   for (const bundle of noticeBundles) unique.delete(bundle.url);
   const bundles = [...new Map(noticeBundles.map(bundle => [bundle.url, bundle])).values(), ...unique.values()];
   signal.throwIfAborted();
@@ -505,7 +508,8 @@ export async function runCampusInfo(
     const roles = requestedContactRoles(question);
     const relevantPassages = roles.length ? exactScope.filter(row => contactPhone.test(row.text) &&
       [...row.text.matchAll(contactRole)].some(match => roles.includes(match[0].replace(/\s/g, "")))) : exactScope;
-    const excerpts = shortSourceExcerpts(question, relevantPassages, academic?.topic);
+    const safe = relevantPassages.filter(p=>guard.validTitle(p.title) && guard.validQuote(p.text));
+    const excerpts = shortSourceExcerpts(question, safe, academic?.topic);
     if (excerpts) {
       result.sections = [{ ...excerpts, heading: "공식 원문 발췌" }];
       if (academic) result.title = [result.scopeLabel, academic.topic + " 안내"].filter(Boolean).join(" ");

@@ -1,3 +1,4 @@
+import { noticeScopeGuard } from "./notice-scope.ts";
 import type { Bundle } from "./documents.ts";
 import type { CampusCatalog } from "./campus-catalog.ts";
 import type { CampusInfoResult, Evidence, NoticeInput } from "./contracts.ts";
@@ -510,9 +511,10 @@ export async function readNoticeDetails(
     return;
   const target = subject(q, checkedAt);
   if (!target) return;
+  const guard = noticeScopeGuard(q);
   const accepts = ({ title, posted }: { title: string; posted: string }) =>
     (!posted || campusPostingTime(posted) <= Date.parse(checkedAt)) &&
-    target.accepts(title, posted);
+    guard.validTitle(title) && target.accepts(title, posted);
   const found = await campus.search(target.query, signal, target.scope, {
     keyword: target.key,
     listCandidates: true,
@@ -539,7 +541,7 @@ export async function readNoticeDetails(
     return;
   const matches = found.bundles.filter(
     (b) =>
-      officialCampusUrl(b.url) &&
+      officialCampusUrl(b.url) && guard.validBundle(b) &&
       b.passages[0]?.postedAt &&
       accepts({ title: b.title, posted: b.passages[0]?.postedAt ?? "" }),
   );
@@ -573,7 +575,7 @@ export async function readNoticeDetails(
     sections.some((section) =>
       section.evidence.some(
         (e) =>
-          !b.passages.some(
+          !guard.validQuote(e.quote) || !b.passages.some(
             (p) =>
               p.url === b.url &&
               p.kind === "official" &&

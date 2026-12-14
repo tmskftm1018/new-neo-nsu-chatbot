@@ -1,3 +1,4 @@
+import { noticeScopeGuard } from "./notice-scope.ts";
 import {programScope} from "./program-scope.ts";
 import { checkedRefs,conflictingProofs,reviewText } from "./answer-review.ts";
 import type { Investigation } from "./investigation.ts";
@@ -150,6 +151,7 @@ export async function readExplicitSchoolSchedule(
 }
 
 export async function runNotice(reader: Reader, providers: Providers, input: NoticeInput, signal: AbortSignal, checkedAt = new Date().toISOString(), campus?: Pick<CampusCatalog, "direct" | "search">, useWebSearch = true, run?: Investigation): Promise<NoticeResult> {
+  const guard = noticeScopeGuard(input.kind === "text" && !input.attachment && !input.verify ? input.text : "");
   const bundles: Bundle[] = [];
   const notes: string[] = [];
   const used = new Set<string>();
@@ -187,8 +189,9 @@ export async function runNotice(reader: Reader, providers: Providers, input: Not
   const fixedScope = scope ?? seasonal;
   const program = plainCampusQuestion && !fixedScope ? programScope(input.text) : undefined;
   const query = fixedScope?.query ?? (program ? [program.topic,input.text.match(/20\d{2}\s*(?:학년도|년)?\s*[-.]?\s*[12]\s*학기/)?.[0]].filter(Boolean).join(" ") : plan.query);
-  const scopedBundles = (sources: Bundle[]) => scope ? academicNoticeBundles(sources, scope) :
-    seasonal ? sources.filter(bundle => officialCampusUrl(bundle.url) && sameSeasonalNoticeTitle(bundle.title, seasonal)) : program ? sources.filter(b=>program.accepts(b.title)) : sources;
+  const scopedBundles = (sources: Bundle[]) => (scope ? academicNoticeBundles(sources, scope) :
+    seasonal ? sources.filter(bundle => officialCampusUrl(bundle.url) && sameSeasonalNoticeTitle(bundle.title, seasonal)) : program ? sources.filter(b=>program.accepts(b.title)) : sources
+  ).filter(guard.validBundle);
   const campusQueries = new Set<string>();
   const revisionPosts = new Map<string, RecentPost>();
   const revisionQuestion = input.kind === "text" && !input.verify && !input.attachment &&
@@ -207,7 +210,7 @@ export async function runNotice(reader: Reader, providers: Providers, input: Not
     });
     nextCandidates = Boolean(localSources.more);
     for (const post of localSources.recentPosts ?? []) {
-      if ((!seasonal || sameSeasonalNoticeTitle(post.title, seasonal))&&(!program||program.accepts(post.title))) revisionPosts.set(post.url, post);
+      if (guard.validTitle(post.title) && (!seasonal || sameSeasonalNoticeTitle(post.title, seasonal))&&(!program||program.accepts(post.title))) revisionPosts.set(post.url, post);
     }
     const previous = bundles.length;
     for (const bundle of scopedBundles(localSources.bundles)) {
@@ -302,7 +305,10 @@ export async function runNotice(reader: Reader, providers: Providers, input: Not
         const eligibility = scannedEligibility(bundles, input.text);
         if (eligibility) return { ...item, status: "supported", reason: eligibility.pdfOcrField.value, evidence: [eligibility] };
       }
-      if (!schedule && scheduleQuestion && /(?:신청|접수)\s*(?:가능|여부|상태)|시작|기간|일정/.test(item.label)) {
+      // A start condition can be supported independently. Only a question
+      // about a full interval or its current status requires both endpoints.
+      const wholePeriod = /(?:신청|접수)\s*(?:가능|여부|상태)|기간|일정|시작.*(?:마감|끝|종료)/.test(item.label);
+      if (!schedule && scheduleQuestion && wholePeriod) {
         return { ...item, status: "unknown", reason: "해당 신청의 시작과 마감을 같은 공식 일정에서 확인하지 못했어요.", evidence };
       }
       const official = evidence.filter(ref=>ref.kind==="official" && !ref.extraction);

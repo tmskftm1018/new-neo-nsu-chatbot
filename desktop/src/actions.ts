@@ -1,3 +1,4 @@
+import { readEventFacts, requestedFacts } from "./event-facts.ts";
 import { readNoticeDetails } from "./notice-details.ts";
 import { createAgencyMemo } from "./agency-memo.ts";
 import { supplementFromAgency } from "./agency-research.ts";
@@ -203,8 +204,17 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       stats.stage = "질문에 맞는 공식 자료를 찾고 있어요";
       const graduate = await readGraduateAdmissions(input, publicHtml, reader, signal);
       if (graduate) return finish(graduate);
+      const compound = input.kind==="text" && requestedFacts(input.text).length>1;
+      if (compound) {
+        const facts = await readEventFacts(campus,input,signal);
+        if (facts) return finish(facts);
+      }
       const details = await readNoticeDetails(campus,input,signal);
       if (details) return finish(details);
+      if (!compound) {
+        const facts = await readEventFacts(campus,input,signal);
+        if (facts) return finish(facts);
+      }
       const brief = await readApplicationBrief(campus, input, signal);
       if (brief) return finish(brief);
       const deadline = await readExplicitExtendedDeadline(campus, input, signal);
