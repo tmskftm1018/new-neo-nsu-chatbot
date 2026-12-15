@@ -30,6 +30,12 @@ export function noticeScopeGuard(question:string) {
     const ds=dates(title);
     const ys=unique([...years(title),...ds.map(d=>d.slice(0,4)),...(short?["20"+short[1]]:[])]);
     const semesters=unique([...title.matchAll(/(?<!\d)([12])\s*학기/g)].filter(m=>!/\d학년\s*$/.test(title.slice(0,m.index))).map(m=>m[1]));
+    // A leading YYYY-S is also used before event names. Never interpret
+    // a calendar date, a month or a multi-term comparison as a single term.
+    if(term&&!semesters.length){
+      const prefix=title.match(/^(?:\[[^\]]{1,20}\]\s*)?(?:20\d{2}|\d{2})\s*-\s*([12])(?=\s+\S)/);
+      if(prefix&&!/^\s*(?:[-./~∼월]|[12]\s*학기)/.test(title.slice(prefix[0].length)))semesters.push(prefix[1]);
+    }
     return allows(ys,year) && allows(ds,date) && allows(semesters,term?.semester) &&
       allows(rounds(title),round) && allows(editions(title),edition);
   };

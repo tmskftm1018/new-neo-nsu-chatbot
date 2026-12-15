@@ -14,7 +14,23 @@ export type Providers = {
 export class AppError extends Error {}
 export class ModelUnavailableError extends AppError {}
 
+// Local desktop guard for the configured free-tier Flash Lite models.
+// Other processes using the same Google project are invisible here.
+export function createRequestWindow(){
+  const attempts=new Map<string,number[]>();
+  return (model:string,now=Date.now())=>{
+    if(!/^gemini-3\.[15]-flash-lite$/.test(model))return;
+    const recent=(attempts.get(model)??[]).filter(t=>now-t<60000);
+    attempts.set(model,recent);
+    if(recent.length>=15)return {used:recent.length,wait:Math.ceil((60000+recent[0]-now)/1000)};
+    recent.push(now);
+    return {used:recent.length,wait:0};
+  };
+}
+
 function statusError(service: string, status: number) {
+  if(service==="Gemini" && status===429)return new AppError("Gemini 사용 한도에 도달했어요(429). 프로젝트의 분당 요청 수, 토큰 수와 일일 한도를 확인해 주세요.");
+  if(service==="Gemini" && status===503)return new AppError("Gemini 서버가 일시적으로 응답하지 않아요(503). 잠시 후 다시 시도해 주세요.");
   if ([429, 432, 433, 434].includes(status)) return new AppError(`${service} 사용 한도에 도달했어요. 한도가 다시 열리면 시도해 주세요.`);
   if ([401, 403].includes(status)) return new AppError(`${service} API 키와 프로젝트 설정을 확인해 주세요.`);
   if (status >= 500) return new AppError(`${service}가 일시적으로 응답하지 않아요. 잠시 후 다시 시도해 주세요.`);

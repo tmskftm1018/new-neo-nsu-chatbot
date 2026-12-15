@@ -157,6 +157,10 @@ function shortSourceExcerpts(question: string, passages: Iterable<Passage>, topi
   const excerpts: typeof matches = [];
   const covered = new Set<string>();
   for (const entry of matches) {
+    // When the model is unavailable, separate documents have not been
+    // reconciled. Do not splice unrelated instructions into one excerpt.
+    const first=excerpts[0]?.row;
+    if(first && (entry.row.publisherUrl??entry.row.url)!==(first.publisherUrl??first.url))continue;
     if (excerpts.length === 3 || (!topic && entry.score < matches[0].score * .6)) break;
     if (!entry.words.some(word => !covered.has(word))) continue;
     if (excerpts.some(prior => prior.quote.includes(entry.quote) || entry.quote.includes(prior.quote))) continue;
@@ -266,7 +270,7 @@ export async function runCampusInfo(
       const published = campusPostingTime(posted);
       return (noticeTopicMatches(question, title) || indexedBodyHit || semanticHit) && published <= checked && published >= oldest;
     };
-    return (await notices.search(question, signal, question, { accepts, narrowTitles:focus?.narrowTitles, methodOnly:focus?.methodOnly })).bundles;
+    return (await notices.search(question, signal, question, { accepts, preferNamed:true, narrowTitles:focus?.narrowTitles, methodOnly:focus?.methodOnly })).bundles;
   };
   const [candidates, related] = await Promise.all([
     datedNotices(),

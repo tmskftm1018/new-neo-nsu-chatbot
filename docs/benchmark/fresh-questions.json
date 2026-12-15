@@ -1,0 +1,92 @@
+[
+  {
+    "id": "N01",
+    "q": "남서울대 도서관 2026년 2학기 KISS 온라인교육 4회차는 언제 시작했고 주제가 뭐였어?",
+    "facts": [
+      "11월 16일 16시",
+      "KISS AI 실전 활용법"
+    ],
+    "source": "https://nsulib.nsu.ac.kr/bbs/content/1_23157?subject_code=2&mId=105070200"
+  },
+  {
+    "id": "N02",
+    "q": "남서울대에 올라온 2026년 하반기 은평구민 장학생 일반 선발에서 은평구에 얼마나 살아야 하고 소득은 몇 구간까지 돼?",
+    "facts": [
+      "공고일 기준 2년 이상 계속 거주",
+      "8구간 이내"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=104652"
+  },
+  {
+    "id": "N03",
+    "q": "남서울대 2026년 하반기 익산시 대학생 학자금 대출이자 지원 공지에서 이자 지원 대상 기간이랑 신청 마감 일시가 궁금해.",
+    "facts": [
+      "2026년 상반기 발생 이자",
+      "9월 18일 18시"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=103445"
+  },
+  {
+    "id": "N04",
+    "q": "남서울대 2026년 12월 학칙 및 학칙에 관한 세부규정 개정안 의견수렴 때 제출 마감은 언제였고 어떤 방법으로 제출할 수 있었어?",
+    "facts": [
+      "12월 9일 14시",
+      "이메일과 팩스 두 가지"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=106641"
+  },
+  {
+    "id": "N05",
+    "q": "남서울대 2026년 11월 28일 서버 작업은 몇 시에 시작했고 전산서비스에 어떤 영향이 있을 수 있었어?",
+    "facts": [
+      "16시",
+      "속도 저하와 간헐적 접속 불능 두 가지"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=106396"
+  },
+  {
+    "id": "N06",
+    "q": "남서울대 2026년 2학기 캠퍼스 세례 신청은 언제까지였고 신청서를 어디에 내야 했어?",
+    "facts": [
+      "10월 20일까지",
+      "교목실"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=104051"
+  },
+  {
+    "id": "N07",
+    "q": "남서울대 NSU Global Friends 4기는 몇 팀을 모집했고 OT 포함 활동은 총 몇 회야?",
+    "facts": [
+      "15팀",
+      "7회"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=103386"
+  },
+  {
+    "id": "N08",
+    "q": "남서울대 경영학과에 올라온 2027학년도 비교과 교육과정 만족도 및 요구조사 설문은 누가 참여하고 몇 분 정도 걸려?",
+    "facts": [
+      "전체 학부 재학생",
+      "약 5분"
+    ],
+    "source": "https://ba.nsu.ac.kr/?m1=page_board_detail&menu_id=1343&board_content_id=103645"
+  },
+  {
+    "id": "N09",
+    "q": "남서울대 2027학년도 적용 전공역량 문항개발 파일럿 테스트는 참여 기간이 어떻게 되고 어디서 참여했어?",
+    "facts": [
+      "2026년 10월 19일부터 26일까지",
+      "학교 포털 로그인 후 설문"
+    ],
+    "source": "https://ie.nsu.ac.kr/?m1=page_board_detail&menu_id=812&board_content_id=104668"
+  },
+  {
+    "id": "N10",
+    "q": "남서울대 간호학과에서 안내한 2026 충남·세종 간호인력 취업박람회 시간대와 장소를 알려줘.",
+    "facts": [
+      "9시 30분부터 17시까지",
+      "이순신종합운동장 복합스포츠센터"
+    ],
+    "source": "https://nursing.nsu.ac.kr/?m1=page_board_detail&menu_id=1254&board_content_id=103334"
+  }
+]

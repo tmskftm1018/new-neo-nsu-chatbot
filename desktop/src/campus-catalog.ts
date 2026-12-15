@@ -33,6 +33,7 @@ type Catalog = { keywords?: Record<string,{modified:string; text:string; ocr?:st
 export type RecentPost = { title: string; url: string; posted: string; bodyRead: boolean; bundle?: Bundle };
 type CampusAnswer = { more?:boolean; bundles: Bundle[]; note?: string; recentPosts?: RecentPost[] };
 type SearchOptions = {
+  preferNamed?:boolean;
   boardIds?: readonly number[];
   // Extend to a small number of exact, indexed title matches only. Never
   // broadcast a student's query across the entire department catalogue.
@@ -509,16 +510,33 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     const narrowed = options?.narrowTitles?.(eligible);
     const periodOrder = options?.periodOrder;
     const latestPeriod = periodOrder ? eligible.reduce((max, entry) => Math.max(max, periodOrder(entry)), -Infinity) : undefined;
+    // Try highly specific title matches before starting expensive OCR on
+    // weak hits. Revision audits and broad listing queries keep their order.
+    const anchors=options?.preferNamed && !recent && !narrowed && !options.keyword &&
+      !options.listCandidates && !periodOrder && planQuestion(intent).fields.length &&
+      !/정정|수정|추가|연장|변경|비교|전체|목록|최근/.test(intent)
+      ? [...new Set((intent.match(/[가-힣A-Za-z]{3,}/g)??[]).map(w=>compact(w.replace(/(?:에서|으로|이랑|은|는|을|를|의|에)$/,"")))
+        .filter(w=>w.length>=3&&!/남서울|학년도|장학금|학기|학과$|신청|알려|언제|어떻게|어디|공지|참여|프로그램|모집/.test(w)))]:[];
+    const named=(entry:NsuEntry)=>{
+      if(anchors.length<2)return false;
+      const title=compact(entry.title);
+      const hits=anchors.filter(w=>title.includes(w));
+      return hits.length>=2 && hits.join("").length>=10;
+    };
+    const prefer=anchors.length>=2 && !eligible.some(e=>/정정|수정|추가|연장|변경|취소|재공고/.test(e.title)&&anchors.some(w=>compact(e.title).includes(w)));
     const ranked = eligible.filter(entry => (!narrowed || narrowed(entry)) && (!periodOrder || periodOrder(entry) === latestPeriod)).map(entry => ({ entry,
       score: rank(entry, terms, years, semester, recent || matches.has(keyOf(entry)) || byBody.has(keyOf(entry)) || semanticIds.has(keyOf(entry))),
       titleMatch: keyword && compact(entry.title).includes(compact(keyword)) ? 2
         : semanticIds.has(keyOf(entry)) ? 1.5 : Number(rank(entry, terms, years, semester, false) >= 0 || byBody.has(keyOf(entry))),
     })).filter(row => row.score >= 0).sort((a, b) =>
+      (prefer ? Number(named(b.entry))-Number(named(a.entry)):0) ||
       (recent ? 0 : b.titleMatch - a.titleMatch) ||
       newest(a.entry, b.entry) || b.score - a.score).slice(0, recent ? 4 : 12);
     const documents: (NsuDocument | undefined)[] = [];
     let readable = 0;
-    let wanted = 4;
+    const precise=prefer ? ranked.filter(r=>named(r.entry)).length : 0;
+    let probing=precise>0 && precise<4;
+    let wanted=probing?precise:4;
     let expanded = false;
     const supplementary = new Map<string,string>();
     while (readable < wanted) {
@@ -547,6 +565,11 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       documents.push(...results);
       readable += results.filter(doc=>doc?.bundle.passages.length).length;
       const examined=documents.flatMap(d=>d?[d.bundle]:[]);
+      if(probing){
+        if(readable===precise && !needsMore(intent,examined))break;
+        probing=false;
+        wanted=4;
+      }
       if (recent || (readable < wanted && documents.length < ranked.length)) continue;
       if (expanded || !needsMore(intent,examined)) break;
       const gaps = gapsFor(intent,examined);
@@ -564,7 +587,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
         });
         for(const entry of responses.flat().sort(newest)) {
           const k=keyOf(entry);
-          if((narrowed && !narrowed(entry)) || ranked.length>=12 || seen.has(k) || !selected.has(entry.boardId) ||
+            if(!guard.validTitle(entry.title) || (narrowed && !narrowed(entry)) || ranked.length>=12 || seen.has(k) || !selected.has(entry.boardId) ||
             !compact(entry.title).includes(compact(alias.subject)) ||
             (focus && !compact(entry.title).includes(compact(focus))) ||
             options?.exclude?.has(entryUrl(entry)) || (options?.accepts && !options.accepts(entry,false,false))) continue;

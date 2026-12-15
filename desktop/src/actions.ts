@@ -1,4 +1,5 @@
 import { completeSchoolAnswer, coveredEvent } from "./answer-completion.ts";
+import { createRequestWindow } from "./providers.ts";
 import { readEventFacts, requestedFacts } from "./event-facts.ts";
 import { readNoticeDetails } from "./notice-details.ts";
 import { createAgencyMemo } from "./agency-memo.ts";
@@ -42,6 +43,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
   let started = 0;
   const agencyMemo=createAgencyMemo();
   let geminiRetryAt = 0;
+  const reserveGemini=createRequestWindow();
   const snapshot = () => progress ? { ...progress, elapsed: Date.now() - started } : null;
 
   function handle(action: string, callback: Handler) { handlers.set(action, callback); }
@@ -142,6 +144,16 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
         async ask(...args) {
           if (Date.now() < geminiRetryAt) throw new ModelUnavailableError("Gemini 사용 한도로 잠시 요청을 쉬고 있어요. 확인할 수 있는 공식 자료를 먼저 보여드려요.");
           const provider = await connected();
+          args[2].throwIfAborted();
+          const window=reserveGemini(connection().model);
+          if(window){
+            stats.recentRequests=window.used;
+            if(window.wait){
+              const message="최근 60초간 앱에서 Gemini 요청 한도 15회에 도달해 추가 호출을 쉬고 있어요. 약 "+window.wait+"초 후 다시 시도해 주세요.";
+              stats.modelNotice=message;
+              throw new ModelUnavailableError(message);
+            }
+          }
           stats.stage = args[0].startsWith("추가 조사 판단") ? "외부 기관 자료가 더 필요한지 판단하고 있어요" : args[0].startsWith("사용자가 확인하려는") ? "확인할 항목을 정리하고 있어요" : "답변과 인용 근거를 대조하고 있어요";
           const requestedAt=Date.now();
           if(args[0].startsWith("답변 누락 점검"))stats.stage="질문에서 빠진 답이 있는지 확인하고 있어요";
@@ -149,6 +161,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
           stats.modelCalls++;
           try { return await provider.ask(...args); }
           catch (error) {
+            if(error instanceof ModelUnavailableError && /\((429|503)\)/.test(error.message))stats.modelNotice=error.message;
             if (error instanceof ModelUnavailableError && error.message.includes("사용 한도")) geminiRetryAt = Date.now() + 60_000;
             throw error;
           } finally { timings.model+=Date.now()-requestedAt; }

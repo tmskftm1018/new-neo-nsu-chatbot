@@ -1,4 +1,5 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, workerData as threadData } from "node:worker_threads";
+import { once } from "node:events";
 import { closeSync, openSync, readSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { definePDFJSModule, getDocumentProxy, getResolvedPDFJS, extractText } from "unpdf";
@@ -6,11 +7,14 @@ import { recognizeAdmissionApplicationRows, recognizeAdmissionSelectionRows } fr
 import type { AdmissionDocumentRow, AdmissionOnlineRow, AdmissionSelectionRow, AdmissionTable } from "./admission-schedule.ts";
 import type { PdfOcrField } from "./contracts.ts";
 import { readPdfPageFields } from "./pdf-page-ocr.ts";
+const workerData=parentPort?threadData:(await once(process,"message"))[0];
 
 type PageRead = { page: number; text: string; ocr?: boolean; admissionOnlineRow?: AdmissionOnlineRow;
   admissionDocumentRow?: AdmissionDocumentRow; admissionSelectionRow?: AdmissionSelectionRow; pdfOcrField?: PdfOcrField };
 type PdfDocument = Awaited<ReturnType<typeof getDocumentProxy>>;
 const pdfOptions = {
+  cMapUrl: fileURLToPath(new URL("./renderer/pdf-assets/cmaps/", import.meta.url)).replaceAll("\\", "/"),
+  cMapPacked:true,
   wasmUrl: fileURLToPath(new URL("./renderer/pdf-assets/wasm/", import.meta.url)).replaceAll("\\", "/"),
   maxImageSize: 16_777_216,
 };
@@ -134,4 +138,6 @@ try {
   await definePDFJSModule(() => import("pdfjs-dist/legacy/build/pdf.mjs"));
 } catch { /* Text extraction can still use the bundled PDF.js build. */ }
 const operation = workerData instanceof ArrayBuffer || workerData.textOnly instanceof ArrayBuffer ? run() : readFilePages(workerData).then(pages => ({ pages }));
-operation.then(result => parentPort?.postMessage(result)).catch(() => parentPort?.postMessage({ pages: [] }));
+const output=await operation.catch(()=>({pages:[]}));
+if(parentPort)parentPort.postMessage(output);
+else process.send?.(output);
