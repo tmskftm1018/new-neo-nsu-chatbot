@@ -4,6 +4,8 @@
 
 [발표 요약과 시연 순서](docs/benchmark/final8.md) · [발표용 PNG](docs/benchmark/final8.png) · [편집용 SVG](docs/benchmark/final8.svg) · [채점표 CSV](docs/benchmark/final8.csv)
 
+[실험 답변 화면](docs/benchmark/demo-answer.png) · [근거 보기 화면](docs/benchmark/demo-cite.png) · 설치본의 별도 Edge 프로필에서 저장된 R04 답변을 열고 학교 공식 게시글로 이동해 제목을 확인했습니다.
+
 새로운 8문항에서 검색 없는 Gemini API는 필수 정보 16개 중 0개, New Neo는 9개를 맞혔습니다. 7문항에서 기준 링크를 제공했고 4문항은 두 항목을 모두 맞혔습니다. New Neo의 응답 시간 중앙값은 호출 간격 조절 시간을 포함해 9.24초였습니다. 마지막 문항의 503 오류도 결과에 포함했습니다. 소규모 표본이므로 전체 환각률로 해석할 수 없습니다.
 
 현재 앱은 HTML 표의 행·열과 병합 위치를 보존하고 원문 인용 옆에서 열별 내용을 보여 줍니다. 답변 화면에서 상세 호출 기록은 숨겼습니다. 자동 테스트 239개와 로컬·웹 기본 동작 검사를 통과했습니다. Windows x64 설치본은 기존 PC의 별도 폴더에서 내장 Node.js로 점검했습니다. 새 PC에서 Edge 창까지 여는 검증은 남아 있습니다.
