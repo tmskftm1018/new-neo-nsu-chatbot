@@ -1,3 +1,4 @@
+import { singlePublication, missingSlots } from "./notice-slots.ts";
 import type { CampusCatalog } from "./campus-catalog.ts";
 import { contextChunks } from "./context-chunks.ts";
 import type { Bundle } from "./documents.ts";
@@ -54,13 +55,21 @@ export function eventSearch(q:string, now:string, named=false) {
     if(!guard.validTitle(title) || !sameNamedInstitution(q,title) || !(age>=0) || (!guard.year&&!guard.edition && age>366*86400000))return 0;
     if(/명단|진출자|선발결과|합격자|수상자|당첨자/.test(key(title)))return 0;
     const t=key(title);
+    if(/매회|전체운영|총몇회|횟수/.test(key(q))&&!guard.session&&/\d+회차|제\d+차/.test(t))return 0;
     if(wanted&&season(title)&&wanted!==season(title))return 0;
+    // The enrolling student's university and the university offering a
+    // course can be different. Resolve the destination, not the applicant.
+    if(/본(?:교|대학)(?:에서|의)?(?:수업|강의|수강|개설)/.test(key(q))&&
+      /타(?:교|대학)(?:에서|의)?(?:수업|강의|수강|개설)/.test(t))return 0;
+    if(/타(?:교|대학)(?:에서|의)?(?:수업|강의|수강|개설)/.test(key(q))&&
+      /본(?:교|대학)(?:에서|의)?(?:수업|강의|수강|개설)/.test(t))return 0;
     const year=title.match(/(?<!\d)20\d{2}(?!\d)/)?.[0];
     if(guard.year && year!==guard.year && (year || posted.slice(0,4)!==guard.year))return 0;
     if(guard.term && academicTerm(title,true)?.semester!==guard.term.semester &&
        !new RegExp("^"+guard.term.year+"\\s*-\\s*"+guard.term.semester+"\\s+").test(title))return 0;
     if(guard.edition && !new RegExp("제"+guard.edition+"회").test(t))return 0;
     if(month && monthIn(title) && month!==Number(monthIn(title)))return 0;
+    if(guard.named?.series&&t.includes(guard.named.series))return guard.named.series.length+4;
     const hits=distinct(tokens,t.replace(/수강과목/g,"수강")).filter(h=>!season(h));
     if(guard.cohort && !hits.some(w=>w.length>=4))return 0;
     if(!guard.date && !hits.some(w=>w.length>=3&&!/^(?:비교과|교육과정|장학생|장학금|신청서|온라인|테스트|모집인원)$/.test(w))
@@ -85,7 +94,7 @@ export function requestedFacts(question:string){
   const add=(heading:string,test:Match["test"])=>fields.push({heading,test});
   if(/몇명|모집인원|정원|참여인원|인원수/.test(q))add("인원",s=>/\d+\s*명(?!칭)/.test(s)&&!/명단|문의|명당/.test(s));
   if(/몇회(?!차)|몇번|횟수/.test(q))add("횟수",s=>/(?:총|전체|매주|모두)\s*\d+\s*회(?!차)/.test(s));
-  if(/몇호|호실|어디서|장소|위치/.test(q))add("장소",s=>/장소|위치|강의실|호실|\d+(?:-\d+)?호(?!선|관)/.test(s) && (!/몇호|호실/.test(q)||/\d+(?:-\d+)?호/.test(s)));
+  if(/몇호|호실|어디서|어디였|어느홀|어느강의실|장소|위치/.test(q))add("장소",s=>/장소|위치|강의실|호실|\d+(?:-\d+)?호(?!선|관)/.test(s) && (!/몇호|호실/.test(q)||/\d+(?:-\d+)?호/.test(s)));
   if(/마일리지|몇점|포인트|백분율|성적기준/.test(q))add("점수",s=>/\d+(?:\.\d+)?\s*(?:점|포인트|%)/.test(s)&&(!/마일리지/.test(q)||/마일리지/.test(s)));
   if(/이수학점|몇학점|최소학점|학점기준/.test(q))add("학점",s=>/\d+\s*학점/.test(s));
   if(/몇과목|과목수/.test(q))add("과목 수",s=>/\d+\s*과목/.test(s));
@@ -96,7 +105,7 @@ export function requestedFacts(question:string){
   if(/고지서|출력/.test(q)&&/언제|출력일|몇시/.test(q))add("출력 가능 시점",s=>/출력/.test(s)&&eventDate.test(s));
   if(/심사/.test(q)&&/시작|언제|기간/.test(q))add("심사 시점",s=>/심사/.test(s)&&/부터|시작|기간/.test(s));
   if(/며칠부터|언제부터언제|마지막날|운영기간|개방기간|납부기간/.test(q))add("기간",s=>labelTime.test(s)&&eventDate.test(s)&&/[~∼～]|부터/.test(s)&&!/출력/.test(s));
-  else if(/시각|몇시|시간대|몇월|언제|일시|마감|며칠(?!전)|강의시간|수업시간|중단시간/.test(q))add("일시",s=>{
+  else if(/시각|몇시|시간대|몇월|언제|일시|개최일|마감|며칠(?!전)|강의시간|수업시간|중단시간/.test(q))add("일시",s=>{
     if(/시간대|몇시부터몇시까지/.test(q))return clockRange.test(s);
     return (/시각|몇시/.test(q)?time.test(s):eventDate.test(s)) && (labelTime.test(s)||time.test(s));
   });
@@ -211,18 +220,20 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   const {score}=target;
   const accepts=({title,posted}:{title:string;posted:string})=>score(title,posted)>0;
   function exact(b:Bundle){
+    if(target!.guard.named?.series&&target!.guard.validBundle(b))return score(b.title,b.passages.find(p=>p.postedAt)?.postedAt??"")>0;
     const hits=distinct(target!.tokens,key(b.title)).filter(w=>!/^(?:하반기|상반기|장학생|장학금|모집인원|비교과|이벤트|교육과정|프로그램)$/.test(w));
     return score(b.title,b.passages.find(p=>p.postedAt)?.postedAt??"")>0 &&
       hits.join("").length>=4 && (hits.some(h=>h.length>=3)||hits.length>=2);
   }
   let preview:CampusInfoResult|undefined;
+  const acceptComplete = select&&verifyBody?async (b:Bundle)=>{
+    if(!exact(b))return false;
+    preview=await verifyBody(b);
+    return !!preview;
+  }:undefined;
   const found=await campus.search(q,signal,q,{
     accepts,discoverTitles:accepts,discoveryScore:e=>score(e.title,e.posted),listCandidates:true,methodOnly:!!select,
-    acceptsBody:select&&verifyBody?async b=>{
-      if(!exact(b))return false;
-      preview=await verifyBody(b);
-      return !!preview;
-    }:undefined,
+    acceptsBody:acceptComplete,verifyCachedBody:acceptComplete,
     narrowTitles:entries=>{
       // Prefer the publishing institution to departmental cross-posts when tied.
       const priority=(e:typeof entries[number])=>score(e.title,e.posted)*10+
@@ -236,13 +247,27 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   if(found.more||found.recentPosts?.some(p=>!p.bodyRead||
     (changed.test(p.title)&&!found.bundles.some(b=>b.url===p.url && b.title===p.title))))return;
   const direct=extractEventFacts(q,checkedAt,found.bundles,found.note);
+  if(select&&found.bundles.length>1){
+    const eligible=found.bundles.filter(exact);
+    const max=Math.max(...eligible.map(b=>score(b.title,b.passages.find(p=>p.postedAt)?.postedAt??"")));
+    const candidates=eligible.filter(b=>score(b.title,b.passages.find(p=>p.postedAt)?.postedAt??"")===max);
+    const revision=relevantChange(q,target.tokens,candidates.map(b=>b.title));
+    if(candidates.length&&!found.bundles.some(b=>revision(b.title))){
+      const answer=singlePublication(q,checkedAt,candidates);
+      if(answer&&(!missingSlots(answer).length||!direct||direct.notes.some(n=>n.startsWith("공식 원문으로 확인하지 못한")))){
+        if(found.note?.includes("실시간 검색 응답"))answer.notes.push("일부 게시판은 저장된 자료를 사용했어요.");
+        return answer;
+      }
+    }
+  }
   if(select&&found.bundles.length===1&&found.recentPosts?.length===1&&
      found.recentPosts[0].url===found.bundles[0].url&&found.recentPosts[0].title===found.bundles[0].title){
     const b=found.bundles[0];
     if(exact(b)){
       const picked=preview?.sources[0]?.url===b.url&&preview.title===b.title?preview:await select(b,direct);
       if(picked){
-        if(found.note?.includes("실시간 검색 응답"))picked.notes.push("일부 게시판은 저장된 자료를 사용했어요.");
+        if(found.cacheOnly)picked.notes.push("최근 확인한 학교 목록과 저장된 공식 본문을 사용했어요.");
+        else if(found.note?.includes("실시간 검색 응답"))picked.notes.push("일부 게시판은 저장된 자료를 사용했어요.");
         return picked;
       }
     }

@@ -126,8 +126,8 @@ export async function publicPdf(address: string, signal: AbortSignal) {
   return response && isPdf(response.bytes) ? Uint8Array.from(response.bytes) : undefined;
 }
 
-export async function publicHtml(address: string, signal: AbortSignal) {
-  const page = await readPublic(address, signal, { maxBytes: 2 * MB, mime: "text/html,application/xhtml+xml" });
+export async function publicHtml(address: string, signal: AbortSignal, permit?: (address:string)=>boolean) {
+  const page = await readPublic(address, signal, { maxBytes: 2 * MB, mime: "text/html,application/xhtml+xml" },permit);
   if (!page || !/html/i.test(page.type)) return null;
   const charset = /charset\s*=\s*["']?([^;"'\s]+)/i.exec(page.type)?.[1];
   return { url: page.url, html: loadBuffer(page.bytes, { encoding: { transportLayerEncodingLabel: charset } }).html() };

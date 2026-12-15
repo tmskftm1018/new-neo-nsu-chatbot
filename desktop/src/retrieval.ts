@@ -121,28 +121,36 @@ export function imageKeys(passages: Passage[]) {
   return terms.length >= 3 ? terms.join(" ").slice(0, 600) : "";
 }
 
-const generic = /^(?:해줘|알려줄래|찾아줘|보여줘|나와|어디서|어디야|어딘지|언제야|누가|뭐야|어떻게|어떤|되나요|있을까|있나|있니|나오나요|나와요|있는데|알려줄수|되려면|위치|전화|문의|연락처|시간|운영시간|얼마|신청|모집|마감|마감일|제출|기간|대상|방법|조건|절차|일정|장소|학기|학년|이번|올해|내년|학교|학생|재학생|게시판|공고|공지|공식|관련|지원|서류|필요한|궁금해|가능한|가능해|있어요|알고|싶어)$/;
+const generic = /^(?:해줘|알려줘|알려주세요|알려|안내|알려줄래|찾아줘|보여줘|나와|어디서|어디야|어딘지|언제야|누가|뭐야|어떻게|어떤|되나요|있을까|있나|있니|나오나요|나와요|있는데|알려줄수|되려면|위치|전화|문의|연락처|시간|운영시간|얼마|신청|모집|마감|마감일|제출|기간|대상|방법|조건|절차|일정|장소|학기|학년|이번|올해|내년|학교|학생|재학생|게시판|공고|공지|공식|관련|지원|서류|필요한|궁금해|가능한|가능해|있어요|알고|싶어)$/;
+const scopeWord=/^(?:남서울대(?:학교)?|도서관|중앙도서관|생활관|기숙사|센터|프로그램|행사|장소|강의실|호실|운영|자료|학과|학부|담당|누구야|몇|날짜|시각|안했어)$/;
+const fieldRoot=/^(?:신청|모집|대상|기간|일정|서류|방법|마감|장소|시간|날짜|공고|공지|행사|운영|이유|내용|장학금|연락처|신청서|강의실|지원|요건)(?:하고|이랑|으로|까지|부터|이라도|인지는|인지|이라면|이야|어디야|알려줘)?$/;
+const ending = /(?:에서는|에서는?|으로|로는|로|으로는|에게|까지|부터|이면|이라고|이라도|인지는|이라면|이랑|하고|에서|으로|인가요|인가|이야|알려줘|요|은|는|이|가|을|를|와|과|의|에|도)$/;
 
-// Count independent topics, not both a noun and its inflected form. Ignore
-// conversational words that never appear in the corpus. A shared "신청" or
-// "문의" alone should not make thousands of unrelated notices eligible.
-export function bodyMatcher(question: string, corpus: Map<string,string>) {
-  const tokens = queryTerms(question).filter(t => !/^\d/.test(t));
-  const topics = tokens.filter(t => !generic.test(t) && !tokens.some(other => other !== t &&
-    t.startsWith(other) && t.replace(particle, "") === other));
-  const contains = (text: string, term: string) => text.includes(term) ||
-    (term.length >= 4 && text.replace(/ /g, "").includes(term));
-  const frequencies = topics.map(t => {
-    let count = 0;
-    for (const text of corpus.values()) if (contains(text,t)) count++;
-    return { t, count };
-  }).filter(item => item.count).sort((a,b) => a.count - b.count);
-  const terms = frequencies.map(item => item.t);
-  const minimum = Math.min(2, topics.length);
-  const relevant = (text: string) => minimum > 0 && terms.length >= minimum &&
-    terms.slice(0, 2).some(t => contains(text, t)) &&
-    (minimum === 1 || terms.filter(t => contains(text, t)).length >= minimum);
-  return { relevant, hits: new Set([...corpus].filter(([,text]) => relevant(text)).map(([k]) => k)) };
+// Same atomic query evidence for board routing and hint matching. Full
+// natural-language phrases, years and requested field labels are not names.
+export function noticeAnchors(question:string) {
+  const input=normalized(question).replace(/https?:\/\/[^\s]+|[^\s@]+@[^\s@]+/gi," ");
+  return [...new Set((input.match(/[가-힣a-zA-Z][가-힣a-zA-Z0-9]{1,19}/g)??[]).flatMap(word=>{
+    const stem=word.replace(ending,"");
+    const key=stem.length>=2?stem:word;
+    return /\d/.test(key)||generic.test(word)||generic.test(key)||scopeWord.test(word)||scopeWord.test(key)||
+      fieldRoot.test(word)||fieldRoot.test(key)?[]:[key];
+  }))].slice(0,8);
+}
+
+export function anchorHits(value:string,terms:readonly string[]) {
+  const text=compact(value);
+  return terms.filter(term=>text.includes(compact(term))).length;
+}
+
+// Count independent subject anchors inside one document. Relative corpus
+// rarity is a ranking signal, not a hard filter: a one-off room/field label
+// in a distractor cannot suppress the requested title's two strong nouns.
+export function bodyMatcher(question:string,corpus:Map<string,string>) {
+  const terms=noticeAnchors(question);
+  const minimum=Math.min(2,terms.length);
+  const relevant=(text:string)=>minimum>0&&anchorHits(text,terms)>=minimum;
+  return {relevant,hits:new Set([...corpus].filter(([,text])=>relevant(text)).map(([key])=>key))};
 }
 
 export function bodyHits(text: string, terms: string[]) {

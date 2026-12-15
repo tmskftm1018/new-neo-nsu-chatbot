@@ -1,3 +1,7 @@
+import {canReuseFreshGuide,createGuideBodyCache,guideCacheAddress} from "./campus-guide-cache.ts";
+import { authorityGuideRoute, discoverOfficialOffices, isTypedGuideRequest, libraryGuideRoute } from "./campus-guide-routing.ts";
+import { makeRetrievalProfile } from "./retrieval-evidence.ts";
+import { noticeScopeGuard, regularLibraryQuestion } from "./notice-scope.ts";
 import { gapScore } from "./investigation.ts";
 import type { Investigation } from "./investigation.ts";
 import { titleMatches } from "./semantic-search.ts";
@@ -9,7 +13,7 @@ import { normalized } from "../../lib/verification.ts";
 import { officialBody, publicHtml, readAdmissionsPdf, recognizeOfficialImage } from "./documents.ts";
 import type { Bundle, Reader } from "./documents.ts";
 import { departments, relatedDepartments } from "./nsu-departments.ts";
-import { nsuSite, readNsuMenu, bodyImageUrls } from "./nsu-source.ts";
+import { nsuSite, readNsuMenu, bodyImageUrls, publicNsuMenuEndpoint, verifiedNsuPublicMenu } from "./nsu-source.ts";
 import { parallel } from "./campus-catalog.ts";
 import { createCampusCoverage, classifyMenu } from "./campus-coverage.ts";
 import type { CampusMenuTarget } from "./campus-coverage.ts";
@@ -140,6 +144,27 @@ function libraryGuides(html: string, base: string): Target[] {
   });
 }
 
+export function admissionReferenceQuestion(question:string){
+  return /시행\s*계획|전형\s*계획|기본\s*계획|발표\s*예정|공개\s*(?:일|여부)|(?:아직|이미).{0,15}(?:공개|발표|공고)|(?:공개|발표|공고)\s*(?:됐|되었|나왔)/.test(question);
+}
+const publicationGuide=/시행\s*계획|전형\s*계획|기본\s*계획|전형\s*일정|입학\s*일정|모집\s*계획|모집\s*요강/;
+
+export function admissionReferencePdf(source:Bundle){
+  if(!officialCampusUrl(source.url))return;
+  const sourceUrl=new URL(source.url);
+  if(!["www.namseoul.net","namseoul.net"].includes(sourceUrl.hostname))return;
+  for(const link of source.links){
+    if(link.publisherUrl&&link.publisherUrl!==source.url)continue;
+    if(!officialCampusUrl(link.url)||!/(?:pdf|첨부|다운로드|시행\s*계획|전형\s*계획|모집\s*요강)/i.test(link.label))continue;
+    const file=new URL(link.url);
+    if(file.origin!==sourceUrl.origin)continue;
+    const fileName=file.searchParams.get("ofn")??file.searchParams.get("sfn")??file.pathname;
+    if(!/\.pdf$/i.test(fileName))continue;
+    if(!/^\/file\/(?:download\.do|pdfDown\.pdf|(?:[A-Za-z0-9_-]+\/){0,4}[A-Za-z0-9_.%-]+\.pdf)$/i.test(file.pathname))continue;
+    return file.href;
+  }
+}
+
 export function rankTargets(targets: Target[], question: string, area: "main" | "admission" | "department" | "institution", count: number, keys = new Map<string,string>(), semantic = new Map<string,number>()) {
   const { expanded, topics } = planQuestion(question);
   const allTerms = [...new Set([...queryTerms(question), ...expanded])];
@@ -186,6 +211,9 @@ export function rankTargets(targets: Target[], question: string, area: "main" | 
       if (/진로|취업|졸업\s*후/.test(question) && /진로|취업/.test(title)) score += 14;
     }
     if (area === "admission" && title === admissionTopic) score += 18;
+    if (area === "admission" && admissionReferenceQuestion(question) && publicationGuide.test(row.title)) {
+      score += /계획/.test(row.title) ? 25 : 14;
+    }
     if (area === "admission" && admissionTypes.includes(row.group) && title === "모집요강") score += 9;
     if (area === "institution" && isLibraryQuestion.test(question) && /교내학위논문/.test(title) && /논문/.test(question)) score += 20;
     if (area === "institution" && row.group === "도서관 이용안내" &&
@@ -304,6 +332,8 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
   const navigationCache = new Map<string, { time: number; targets: Target[] }>();
   const admissionCache = new Map<string, { time: number; passages: Awaited<ReturnType<typeof readAdmissionsPdf>> }>();
   const coverage = createCampusCoverage(campusSites, directory);
+  const bodyCache = createGuideBodyCache(directory);
+  const ready = Promise.all([coverage.ready,bodyCache.ready]);
 
   async function getTargets(base: string, signal: AbortSignal, rescan = false) {
     const prior = navigationCache.get(base);
@@ -312,6 +342,10 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
       const page = await api.html(base, signal);
       const menus = page && officialCampusUrl(page.url) ? menuTargets(page.html, page.url) : [];
       const targets = menus.length ? menus : page && officialCampusUrl(page.url) ? navigation(page.html, page.url) : [];
+      if(base===school&&page&&officialCampusUrl(page.url)&&
+        ["www.nsu.ac.kr","nsu.ac.kr"].includes(new URL(page.url).hostname)){
+        targets.push(...discoverOfficialOffices(page.html,page.url).filter(t=>!targets.some(existing=>existing.url===t.url)));
+      }
       if (base === library && page && new URL(page.url).origin === new URL(library).origin) {
         const links = libraryGuides(page.html, page.url);
         targets.push(...links);
@@ -329,7 +363,7 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     } catch { signal.throwIfAborted(); coverage.listed(base, []); return []; }
   }
 
-  async function fetchTarget(target: Target, signal: AbortSignal, question?: string): Promise<Bundle | null> {
+  async function fetchTarget(target: Target, signal: AbortSignal, question?: string, confinedOrigin?:string, guideIdentity?:string): Promise<Bundle | null> {
     try {
       if (!target.menu) {
         if (target.title === "모집요강" && new URL(target.url).hostname === "www.namseoul.net") {
@@ -383,9 +417,30 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
           }
         }
         if (!officialCampusUrl(target.url) || classifyMenu(target).dynamic) return null;
-        const bundle = asOfficialCampusBundle(await reader.read(target.url, target.title, signal), target.title);
+        const reference=Boolean(question&&isAdmissionsQuestion(question)&&admissionReferenceQuestion(question)&&publicationGuide.test(target.title));
+        const initial=new URL(target.url);
+        const permit=(expected:URL)=>(raw:string)=>{
+          if(!officialCampusUrl(raw))return false;
+          const candidate=new URL(raw);
+          return candidate.origin===expected.origin&&candidate.pathname===expected.pathname;
+        };
+        const inOffice=(address:string)=>officialCampusUrl(address)&&new URL(address).origin===confinedOrigin;
+        const bundle = asOfficialCampusBundle(await reader.read(target.url, target.title, signal,
+          guideIdentity?(address=>guideCacheAddress(address)===guideIdentity):confinedOrigin?inOffice:reference?permit(initial):undefined),reference?undefined:target.title);
+        if(bundle&&reference){
+          const pdf=admissionReferencePdf(bundle);
+          if(pdf){
+            const file=asOfficialCampusBundle(await reader.read(pdf,bundle.title,signal,permit(new URL(pdf))).catch(()=>{
+              signal.throwIfAborted();return null;
+            }),bundle.title,bundle.url);
+            if(file&&new URL(file.url).origin===new URL(bundle.url).origin){
+              const rows=file.passages.filter(p=>p.page&&p.url===file.url&&p.publisherUrl===bundle.url);
+              bundle.passages.push(...rows);
+            }
+          }
+        }
         const address = new URL(target.url);
-        if ((!bundle?.passages.length) && question && address.hostname === "gr.nsu.ac.kr" && /^\/kor\/\d+\/dept\/\d+$/.test(address.pathname)) {
+        if ((!bundle?.passages.length) && !confinedOrigin && question && address.hostname === "gr.nsu.ac.kr" && /^\/kor\/\d+\/dept\/\d+$/.test(address.pathname)) {
           address.hostname = "meta.nsu.ac.kr";
           address.searchParams.set("tab", "A");
           return asOfficialCampusBundle(await reader.read(address.href, target.title, signal), target.title);
@@ -393,7 +448,8 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
         return bundle;
       }
       const { hostname } = new URL(target.url);
-      const page = await api.menu(hostname, target.menu, signal);
+      const received = await api.menu(hostname, target.menu, signal);
+      const page = guideIdentity ? verifiedNsuPublicMenu(received,target.menu) : received;
       if (!page) return null;
       const html = page.content.data.html;
       const bundle = officialBody(html, page.title, target.url);
@@ -415,7 +471,7 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
         }
         else if (!bundle.links.length) bundle.notices.push("학교가 전달한 메뉴에 읽을 수 있는 본문이 없어요.");
       }
-      if (!thesis.test(page.title)) return bundle;
+      if (guideIdentity || !thesis.test(page.title)) return bundle;
       const files = linkedThesisFiles(html, target.url).slice(0, 3);
       const documents = await Promise.all(files.map(async file => {
         const read = await reader.read(file.download, file.label, signal);
@@ -437,20 +493,58 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     } catch { signal.throwIfAborted(); return null; }
   }
 
-  async function readTarget(target: Target, signal: AbortSignal, question?: string) {
-    const bundle = await fetchTarget(target, signal, question);
+  async function readTarget(target: Target, signal: AbortSignal, question?: string, confinedOrigin?:string, store = true, guideIdentity?:string) {
+    const bundle = await fetchTarget(target, signal, question, confinedOrigin,guideIdentity);
     coverage.checked(target, bundle);
+    if(store)bodyCache.remember(target,bundle);
     return bundle;
+  }
+  const persist = () => Promise.all([coverage.save(),bodyCache.save()]);
+
+  type GuideCheck = {guideScore:(title:string)=>number;coverage:(text:string)=>number;desired:number;topicMatches?:(body:string,title:string)=>boolean};
+  function cachedGuide(origin:string, check:GuideCheck, historical=false) {
+    const ranked = bodyCache.targets(origin)
+      .map(t=>({t,score:check.guideScore(t.title)})).filter(row=>row.score>0)
+      .sort((a,b)=>b.score-a.score).slice(0,4);
+    for(const {t} of ranked){
+      const b=bodyCache.read(t,historical);
+      if(b&&check.coverage(b.passages.map(p=>p.text.replace(/\s+/g," ")).join("\n"))>=check.desired){
+        const source=b.passages.map(p=>p.text).join("\n");
+        if(check.topicMatches&&!check.topicMatches(source,t.title))continue;
+        if(historical)b.passages=b.passages.filter(p=>check.coverage(p.text.replace(/\s+/g," "))>0);
+        return b;
+      }
+    }
+  }
+
+  // Offline evidence must come from one verified guide, under its original
+  // authority. Do not fetch, supplement from the catalogue or mix snapshots.
+  async function snapshot(topic:string,signal:AbortSignal) {
+    await ready;
+    signal.throwIfAborted();
+    const route=libraryGuideRoute(topic);
+    if(route&&!route.calendar&&!noticeScopeGuard(topic).year){
+      return cachedGuide(new URL(library).origin,{...route,guideScore:route.score},true);
+    }
+    if(route||!isTypedGuideRequest(topic))return;
+    const previous=await coverage.status();
+    const stored=(previous.find(site=>site.url===school)?.menus??[]).filter(t=>t.state!=="dynamic")
+      .map(t=>({title:t.title,url:t.url,group:t.group}));
+    const office=authorityGuideRoute(topic,stored.filter(t=>officialCampusUrl(t.url)&&nsuSite(t.url)));
+    if(!office?.exact)return;
+    return cachedGuide(new URL(office.office.url).origin,{
+      ...office,guideScore:t=>office.publicGuide(t)?office.guideScore(t):0,
+    },true);
   }
 
   async function updateCoverage(task: "scan" | "read" | "retry", signal: AbortSignal) {
-    await coverage.ready;
+    await ready;
     try {
       if (task === "scan") await parallel(campusSites, 5, site => getTargets(site.url, signal, true));
       else await parallel(coverage.nextBatch(task), 3, target => readTarget(target, signal));
       signal.throwIfAborted();
       return coverage.status();
-    } finally { await coverage.save(); }
+    } finally { await persist(); }
   }
 
   // Follow only the official site linked by a matching institution, then at most
@@ -484,9 +578,85 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     return pages.filter((b): b is Bundle => Boolean(b?.passages.length && new URL(b.url).hostname===new URL(linked).hostname));
   }
 
+  async function authorityGuides(question:string, targets:Target[], signal:AbortSignal){
+    const previous=await coverage.status();
+    const stored=(previous.find(site=>site.url===school)?.menus??[]).filter(t=>t.state!=="dynamic")
+      .map(t=>({title:t.title,url:t.url,group:t.group}));
+    const route=authorityGuideRoute(question,[...targets,...stored].filter(t=>officialCampusUrl(t.url)&&nsuSite(t.url)&&
+      !["www.nsu.ac.kr","nsu.ac.kr"].includes(new URL(t.url).hostname)));
+    if(!route)return;
+    signal.throwIfAborted();
+    const { office, exact }=route;
+    const origin=new URL(office.url).origin;
+    if(exact&&canReuseFreshGuide(question)){
+      const cached=cachedGuide(origin,{...route,guideScore:t=>route.publicGuide(t)?route.guideScore(t):0});
+      if(cached&&!missingAspects(question,cached.passages).length)return {bundles:[cached],authority:{name:office.title,origin,onlyOrigin:false}};
+    }
+    const links=await getTargets(office.url,signal);
+    const seen=new Set<string>();
+    const priority=links.filter(t=>!t.dynamic&&officialCampusUrl(t.url)&&new URL(t.url).origin===origin&&
+      !seen.has(t.url)&&Boolean(seen.add(t.url))&&route.publicGuide(t.title))
+      .map(t=>({target:t,score:route.guideScore(t.title)})).filter(row=>row.score>0)
+      .sort((a,b)=>b.score-a.score).slice(0,2).map(row=>row.target);
+    const selected=priority.length?priority:[office];
+    const qualified:{bundle:Bundle;coverage:number}[]=[];
+    for(const target of selected){
+      const b=await readTarget(target,signal,question,origin);
+      if(!b||!officialCampusUrl(b.url)||new URL(b.url).origin!==origin)continue;
+      const coverage=route.coverage(b.passages.filter(p=>p.kind==="official"&&!p.extraction&&
+        p.url&&officialCampusUrl(p.url)&&new URL(p.url).origin===origin).map(p=>p.text).join("\n"));
+      if(coverage>0)qualified.push({bundle:b,coverage});
+      if(coverage>=route.desired)break;
+    }
+    qualified.sort((a,b)=>b.coverage-a.coverage);
+    return {bundles:qualified.slice(0,1).map(row=>row.bundle),
+      authority:exact?{name:office.title,origin,onlyOrigin:false}:undefined};
+  }
+
+  async function verifiedLibraryGuides(question:string,route:NonNullable<ReturnType<typeof libraryGuideRoute>>,signal:AbortSignal){
+    const origin=new URL(library).origin;
+    if(route.loan&&!route.rooms&&canReuseFreshGuide(question)){
+      const cached=cachedGuide(origin,{...route,guideScore:route.score});
+      if(cached&&!missingAspects(question,cached.passages).length)return [cached];
+    }
+    const targets=await getTargets(library,signal);
+    const seen=new Set<string>();
+    const ranked=targets.filter(t=>!t.dynamic&&officialCampusUrl(t.url)&&new URL(t.url).origin===origin&&
+      !seen.has(t.url)&&Boolean(seen.add(t.url)))
+      .map(t=>({t,score:route.score(t.title)})).filter(row=>row.score>0).sort((a,b)=>b.score-a.score);
+    const qualified:{bundle:Bundle;coverage:number}[]=[];
+    for(const {t} of ranked.slice(0,2)){
+      const b=await readTarget(t,signal,question,origin);
+      if(!b||!officialCampusUrl(b.url)||new URL(b.url).origin!==origin)continue;
+      const text=b.passages.filter(p=>p.kind==="official"&&!p.extraction&&p.url&&officialCampusUrl(p.url)&&
+        new URL(p.url).origin===origin).map(p=>p.text.replace(/\s+/g," ")).join("\n");
+      const coverage=route.coverage(text);
+      if(coverage>0)qualified.push({bundle:b,coverage});
+      if(coverage>=route.desired)break;
+    }
+    // Probe the strongest official page first; explore one alternative if
+    // some requested details are missing. Never knit two policies together.
+    qualified.sort((a,b)=>b.coverage-a.coverage);
+    return qualified.slice(0,1).map(row=>row.bundle);
+  }
+
   async function search(question: string, signal: AbortSignal, run?:Investigation) {
-    await coverage.ready;
+    await ready;
+    signal.throwIfAborted();
     const matched = relatedDepartments(question);
+    const libraryRoute=libraryGuideRoute(question);
+    const period = regularLibraryQuestion(question)||libraryRoute?.rooms?noticeScopeGuard(question):undefined;
+    // A timeless service page can describe today's weekday hours, not a
+    // specified past term. Dated library posts belong to the notice catalog.
+    if(period?.year){
+      return {bundles:[],departments:matched.map(([,name])=>name),missed:0};
+    }
+    if(libraryRoute&&!libraryRoute.calendar&&!period?.year){
+      const domains={name:"도서관",origin:new URL(library).origin,onlyOrigin:true};
+      const matched=await verifiedLibraryGuides(question,libraryRoute,signal);
+      await persist();
+      return {bundles:matched,departments:[],missed:matched.length?0:1,authority:domains};
+    }
     const entry = isAdmissionsQuestion(question);
     const views: Array<{ base: string; area: Parameters<typeof rankTargets>[2]; limit: number }> = entry
       ? [{ base: admissions, area: "admission", limit: 3 }]
@@ -494,16 +664,28 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     if (isLibraryQuestion.test(question)) views.unshift({ base: library, area: "institution", limit: 2 });
     if (isDormQuestion.test(question)) views.unshift({ base: dormitory, area: "institution", limit: 2 });
     for (const [base] of matched) views.unshift({ base, area: "department", limit: 2 });
+    const guard=noticeScopeGuard(question);
+    const profile=makeRetrievalProfile(question,guard,queryTerms(question));
+    const mainTargets=!entry&&!matched.length&&!requestsThesisExamples(question)&&
+      !guard.year&&!guard.term&&!guard.named&&isTypedGuideRequest(question)?getTargets(school,signal):undefined;
     const clues = new Map<string,string>();
+    const authority=mainTargets?await authorityGuides(question,await mainTargets,signal):undefined;
+    // An explicitly named office outranks an unrelated general guide. If the
+    // office produced no valid evidence, let the caller abstain rather than
+    // guess from a different authority's similar numbers.
+    if(authority?.authority){
+      await persist();
+      return {bundles:authority.bundles,departments:[],missed:authority.bundles.length?0:1,authority:authority.authority};
+    }
     const groups = await Promise.all(views.map(async ({ base, area, limit }) => {
-      const targets = await getTargets(base, signal);
+      const targets = await (base===school&&mainTargets?mainTargets:getTargets(base, signal));
       const relevant = area === "department" && requestsThesisExamples(question)
         ? targets.filter(target => /졸업\s*(?:논문|작품)/.test(target.title)) : targets;
       const indexed=coverage.searchKeys(base);
       for(const [url,text] of indexed) clues.set(url,text);
       const similarities = entry || requestsThesisExamples(question) ? undefined :
         await titleMatches(run?.semantic,question,relevant.filter(t=>!t.dynamic).map(t=>menuText(t,indexed.get(t.url))));
-      const selected = rankTargets(relevant, question, area, limit * 3, indexed, similarities);
+      const selected = rankTargets(relevant.filter(t=>profile.acceptsTitle(t.title)), question, area, limit * 3, indexed, similarities);
       if (!selected.length && area === "institution") return [{ title: base === library ? "성암기념중앙도서관" : "엘림생활관", group: "", url: base }];
       return selected;
     }));
@@ -535,13 +717,54 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
       read.push(...results.filter((row): row is Bundle => Boolean(row?.passages.length)));
     }
     const guides=entry ? [] : await serviceGuides(question,read,signal);
-    await coverage.save();
+    await persist();
     return {
-      bundles: [...new Map([...guides,...read,...previews].map(bundle => [bundle.url, bundle])).values()],
+      bundles: [...new Map([...(authority?.bundles??[]),...guides,...read,...previews].map(bundle => [bundle.url, bundle])).values()],
       departments: matched.map(([, name]) => name),
       missed: attempted - read.length,
     };
   }
+
+  // Dry run: only routes already discovered in the current profile, under
+  // that exact institution. No credentials, synthetic IDs or transport
+  // substitutions. Caller must treat the advertised methods separately.
+  async function registeredGuideTransport(address:string){
+    await ready;
+    const identity=guideCacheAddress(address);
+    if(!directory||!identity)return;
+    const registered=new URL(identity);
+    const menuId=registered.search?Number(registered.searchParams.get("menu_id")):0;
+    const target=coverage.listedTarget((t,owner)=>
+      guideCacheAddress(t.url)===identity&&new URL(owner).origin===registered.origin&&
+      (menuId ? t.menu===menuId : t.menu===undefined));
+    if(!target||!target.title.trim())return;
+    const transport=menuId ? {
+      kind:"public-cms-menu" as const,method:"POST" as const,url:registered.origin+publicNsuMenuEndpoint,
+      menuId,publisherUrl:target.url,
+    } : {
+      kind:"public-html" as const,method:"GET" as const,url:target.url,publisherUrl:target.url,
+    };
+    return {target,identity,origin:registered.origin,transport};
+  }
+
+  async function guidePrimePlan(address:string) {
+    return (await registeredGuideTransport(address))?.transport;
+  }
+
+  async function primeGuidesExact(address:string,signal:AbortSignal,kind:"public-html"|"public-cms-menu") {
+    const approved=await registeredGuideTransport(address);
+    signal.throwIfAborted();
+    if(!approved||approved.transport.kind!==kind)return false;
+    const {target,origin,identity}=approved;
+    await readTarget(target,signal,undefined,origin,true,identity);
+    await persist();
+    return Boolean(bodyCache.read(target));
+  }
+
+  // No HTTP route or auto/retrospective activation. A GET-only rehearsal
+  // calling its existing hook cannot issue a CMS POST.
+  const primeGuideBody=(address:string,signal:AbortSignal)=>primeGuidesExact(address,signal,"public-html");
+  const primeRegisteredCmsGuideBody=(address:string,signal:AbortSignal)=>primeGuidesExact(address,signal,"public-cms-menu");
 
   async function direct(address: string, signal: AbortSignal) {
     if (!officialCampusUrl(address)) return null;
@@ -550,7 +773,7 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     if (nsuSite(address) && url.searchParams.get("m1")?.replace(/%$/, "") === "page" && !url.searchParams.has("board_content_id")) {
       const menu = Number(url.searchParams.get("menu_id")?.replace(/%$/, ""));
       if (Number.isSafeInteger(menu) && menu > 0) {
-        const result = await readTarget({ title: "", url: address, group: "", menu }, signal);
+        const result = await readTarget({ title: "", url: address, group: "", menu }, signal, undefined, undefined, false);
         await coverage.save();
         if (result) return result;
       }
@@ -558,7 +781,7 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     return asOfficialCampusBundle(await reader.read(address, "남서울대학교 공식 자료", signal));
   }
 
-  return { search, direct, updateCoverage, coverageStatus: coverage.status, hasLink: coverage.hasLink };
+  return { search, snapshot, guidePrimePlan, primeGuideBody, primeRegisteredCmsGuideBody, direct, updateCoverage, coverageStatus: coverage.status, hasLink: coverage.hasLink };
 }
 
 export type CampusInfoSources = ReturnType<typeof createCampusInfoSources>;

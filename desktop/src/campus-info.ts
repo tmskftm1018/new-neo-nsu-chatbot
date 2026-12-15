@@ -1,4 +1,7 @@
-import { noticeScopeGuard } from "./notice-scope.ts";
+import {storedGuideTopic} from "./campus-guide-cache.ts";
+import { noticeScopeGuard, sameNamedInstitution } from "./notice-scope.ts";
+import { eventSearch } from "./event-facts.ts";
+import { selectArticleRows } from "./article-rows.ts";
 import { certificateGuide } from "./certificate-guide.ts";
 import {pairedValues} from "./paired-values.ts";
 import {applicationFocus} from "./application-focus.ts";
@@ -11,6 +14,7 @@ import { planQuestion } from "./question-plan.ts";
 import { groundedText, requestedFields, fieldAnswered } from "./evidence-checks.ts";
 import { campusAnswerSchema } from "./contracts.ts";
 import type { CampusInfoResult, Evidence, NoticeInput } from "./contracts.ts";
+import { admissionArchiveScope, admissionPublicationAnswer, archivedAdmissionNotices } from "./admission-publication.ts";
 import { admissionTypesIn, asksAdmissionGuideOverview, isAdmissionsQuestion, officialCampusUrl, rankAdmissionOutline, requestsThesisExamples } from "./campus-info-sources.ts";
 import type { CampusInfoSources } from "./campus-info-sources.ts";
 import type { CampusCatalog } from "./campus-catalog.ts";
@@ -211,6 +215,29 @@ function officialContactSections(question: string, passages: Map<string, Passage
   return sections.length === roles.length ? sections : [];
 }
 
+export async function readStoredCampusGuide(
+  sources:Pick<CampusInfoSources,"snapshot">,input:NoticeInput,signal:AbortSignal,checkedAt=new Date().toISOString(),
+):Promise<CampusInfoResult|undefined>{
+  if(input.kind!=="text"||input.attachment||input.verify)return;
+  const topic=storedGuideTopic(input.text);
+  if(!topic)return;
+  const cached=await sources.snapshot(topic,signal);
+  const excerpt=cached&&shortSourceExcerpts(topic,cached.passages);
+  // Snapshot retrieval already checks the requested fields against this
+  // single page. Korean spacing may still disagree with excerpt term search.
+  const verbatim=cached?.passages.slice(0,2).map(row=>({
+    heading:"저장된 공식 원문 발췌",text:row.text,
+    evidence:[{title:row.title,url:row.url,publisherUrl:row.publisherUrl,kind:"official" as const,quote:row.text}],
+  }))??[];
+  return {
+    kind:"campus-info",title:cached?.title??"저장된 공식 안내",question:input.text,checkedAt,format:"overview",
+    scopeLabel:"저장된 안내 · 현재 적용 여부 미확인",
+    sections:excerpt?[{...excerpt,heading:"저장된 공식 원문 발췌"}]:verbatim,
+    sources:cached?[{url:cached.url,label:cached.title}]:[],
+    notes:cached?cached.notices:["저장된 공식 안내에서 질문에 맞는 원문을 찾지 못했어요. 현재 적용되는 내용은 확인하지 않았어요."],
+  };
+}
+
 export async function runCampusInfo(
   sources: Pick<CampusInfoSources, "search">,
   providers: Pick<Providers, "ask">,
@@ -223,6 +250,7 @@ export async function runCampusInfo(
   const examples = requestsThesisExamples(question);
   const rule = examples ? undefined : campusRuleRequest(question);
   const admission = !rule && isAdmissionsQuestion(question);
+  const archiveScope=admission?admissionArchiveScope(question):undefined;
   const useAcademicNotices = !rule || rule.source === "academic";
   const academic = !admission && !examples && notices && useAcademicNotices
     ? academicNoticeRequest(question, checkedAt, rule?.academicTopic) : undefined;
@@ -230,7 +258,11 @@ export async function runCampusInfo(
   const seasonal = !rule && !examples && !admission ? seasonalNoticeRequest(question,checkedAt) : undefined;
   const explicitTerm = academicTerm(question, true);
   const focus=applicationFocus(question,checkedAt);
+  const guard = noticeScopeGuard(question);
+  const sponsorBound=(title:string)=>!guard.year||sameNamedInstitution(question,title);
+  const matchesNamed=(b:Bundle)=>guard.validBundle(b)&&sponsorBound(b.title);
   const datedNotices = async () => {
+    if(notices&&archiveScope)return archivedAdmissionNotices(archiveScope,notices,signal,checkedAt,run);
     if (!notices || examples || admission || weekdayServiceQuestion(question) || rule?.source === "library" || (rule?.source === "academic" && !academic)) return [];
     const checked = Date.parse(checkedAt);
     if (seasonal) {
@@ -270,28 +302,42 @@ export async function runCampusInfo(
     const oldest = /20\d{2}/.test(question) ? -Infinity : checked - 366 * 24 * 60 * 60_000;
     const accepts = ({ title, posted }: { title: string; posted: string }, indexedBodyHit=false,semanticHit=false) => {
       const published = campusPostingTime(posted);
-      return (noticeTopicMatches(question, title) || indexedBodyHit || semanticHit) && published <= checked && published >= oldest;
+      return guard.validTitle(title)&&sponsorBound(title)&&
+        (Boolean(guard.named) || guard.libraryRegular || noticeTopicMatches(question, title) || indexedBodyHit || semanticHit) &&
+        published <= checked && published >= oldest;
     };
-    return (await notices.search(question, signal, question, { accepts, preferNamed:true, narrowTitles:focus?.narrowTitles, methodOnly:focus?.methodOnly })).bundles;
+    return (await notices.search(question, signal, question, { accepts, discoverTitles: guard.named?accepts:undefined,
+      preferNamed:true, narrowTitles:focus?.narrowTitles, methodOnly:focus?.methodOnly })).bundles;
   };
   const [candidates, related] = await Promise.all([
     datedNotices(),
     academic || seasonal || rule?.source === "academic" ? Promise.resolve({ bundles: [], departments: [], missed: 0 }) : sources.search(question, signal),
   ]);
-  const guard = noticeScopeGuard(question);
-  const noticeBundles = candidates.filter(guard.validBundle);
+  if(archiveScope?.asksStatus){
+    return admissionPublicationAnswer(archiveScope,question,checkedAt,candidates,related.bundles);
+  }
+  const authority="authority" in related?related.authority:undefined;
+  const namesAuthority=(b:Bundle)=>{
+    if(!authority)return true;
+    const compact=(x:string)=>x.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu,"");
+    const name=compact(authority.name).replace(/홈페이지|바로가기/g,"");
+    return (officialCampusUrl(b.url)&&new URL(b.url).origin===authority.origin)||
+      (!authority.onlyOrigin&&name.length>=4&&compact(b.title).includes(name));
+  };
+  const noticeBundles = archiveScope?candidates:candidates.filter(b=>matchesNamed(b)&&namesAuthority(b));
   const guide = certificateGuide(question, noticeBundles, checkedAt);
   if (guide) {
     if (run) run.stats.completion = { state: "verified", missing: 0, filled: guide.sections.length, searched: false };
     return guide;
   }
-  const unique = new Map(related.bundles.filter(b=>admission || examples || guard.validBundle(b)).map(bundle => [bundle.url, bundle]));
+  const unique = new Map(related.bundles.filter(b=>admission || examples || matchesNamed(b)).map(bundle => [bundle.url, bundle]));
   for (const bundle of noticeBundles) unique.delete(bundle.url);
   const bundles = [...new Map(noticeBundles.map(bundle => [bundle.url, bundle])).values(), ...unique.values()];
   signal.throwIfAborted();
   const requestedTypes = admission ? admissionTypesIn(question) : [];
   const requestedYears = admission ? [...question.matchAll(/(20\d{2})\s*(?:학년도|년도)/g)].map(match => match[1]) : [];
   const currentSources = bundles.filter(bundle => {
+    if(archiveScope&&!archiveScope.acceptsTitle(bundle.title))return false;
     const types = admission ? admissionTypesIn(bundle.title) : [];
     if (requestedTypes.length && types.some(type => !requestedTypes.includes(type))) return false;
     const year = bundle.title.match(/(20\d{2})\s*학년도/)?.[1];
@@ -501,12 +547,39 @@ export async function runCampusInfo(
     return result;
   }
   const fields=requestedFields(question);
+  async function exactLocalAnswer(){
+    if(academic||seasonal||examples||admission||rule||(!guard.named&&!guard.year))return;
+    // Do not attach an answer to a neighbouring announcement or splice
+    // fields across separate URLs. A competing changed notice requires review.
+    const event=eventSearch(question,checkedAt,true);
+    const namedSponsor=guard.year&&!sameNamedInstitution(question,"");
+    const pool=readable.filter(b=>b.passages.length&&(guard.named||namedSponsor||(
+      noticeBundles.some(n=>n.url===b.url)&&
+      (event?.score(b.title,b.passages.find(p=>p.postedAt)?.postedAt??"")??0)>=6)));
+    if(pool.some(b=>/정정|변경|연장|취소|재공고/.test(b.title)))return;
+    const parsed=await Promise.all(pool.slice(0,8).map(b=>selectArticleRows(question,checkedAt,b,undefined,signal,
+      {allowPartialLocal:true,onlyIdentifiableLocal:true})));
+    const supported=parsed.filter(x=>x!==undefined);
+    if(!supported.length)return;
+    const signature=(r:CampusInfoResult)=>r.sections.map(s=>s.text.replace(/\s+/g,"")).sort().join("\n");
+    // If sources disagree, do not prefer a convenient value or merge them.
+    if(supported.some(r=>signature(r)!==signature(supported[0])))return;
+    return supported[0];
+  }
   const output = await providers.ask(campusAnswer({
     requestedAspects: planQuestion(question).fields, requestedFields:fields.map(f=>f.label), question, checkedAt, academicTerm: academic ? result.scopeLabel : undefined,
     departments: related.departments, admissionYear: year, passages: context.data.passages,
-  }), campusAnswerSchema, signal, 2600).catch(error => {
+  }), campusAnswerSchema, signal, 2600).catch(async error => {
     signal.throwIfAborted();
     if (!(error instanceof ModelUnavailableError)) throw error;
+    const local=await exactLocalAnswer();
+    if(local){
+      result.title=local.title;
+      result.sections=local.sections;
+      result.sources=local.sources;
+      notes.push(...local.notes,error.message);
+      return undefined;
+    }
     if (named) {
       showNamedFields();
       notes.push(error.message);
@@ -567,6 +640,20 @@ export async function runCampusInfo(
   if (/졸업|이수/.test(question) && /내가|나도|제가|우리\s*과|내\s*기준|제\s*기준|졸업\s*가능/.test(question)) {
     result.followUp = !related.departments.length ? "어느 학과 기준으로 확인할까요?" :
       !year ? "몇 년도에 입학하셨나요? 입학연도에 적용되는 기준을 확인할게요." : result.followUp;
+  }
+  if (!conflicts.length) {
+    const local=await exactLocalAnswer();
+    const origin=local?.sources[0]?.url;
+    if(local&&origin&&(result.sections.length===0 || result.sections.every(s=>
+      s.evidence.length && s.evidence.every(e=>(e.publisherUrl??e.url)===origin)))){
+      const existing=result.sections.flatMap(s=>s.evidence);
+      const additions=local.sections.filter(s=>!s.evidence.some(c=>existing.some(e=>e.quote.includes(c.quote)||c.quote.includes(e.quote))));
+      if(additions.length){
+        result.sections.push(...additions);
+        if(!existing.length){result.title=local.title;result.sources=local.sources;}
+        notes.push("같은 공식 원문에서 빠진 항목을 다시 확인했어요.");
+      }
+    }
   }
   if (!result.sections.length) {
     const excerpts = academic ? shortSourceExcerpts(question, context.passages.values(), academic.topic) : undefined;

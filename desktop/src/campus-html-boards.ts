@@ -1,4 +1,5 @@
 import { load } from "cheerio";
+import { nativePublicationDay, NativeNoticeReadError } from "./native-notice-proof.ts";
 import { departmentHtmlBoards } from "./department-board-registry.ts";
 import { officialBody, publicHtml, recognizeOfficialImage, shouldReadPoster } from "./documents.ts";
 import type { Reader } from "./documents.ts";
@@ -159,16 +160,22 @@ export async function listHtmlNotices(board: HtmlBoard, page: number, signal: Ab
 }
 
 export async function readHtmlNotice(board: HtmlBoard, id: number, reader: Reader, signal: AbortSignal, expected?: NsuEntry,
-  getHtml = publicHtml): Promise<NsuDocument> {
+  getHtml = publicHtml, hintsOnly=false): Promise<NsuDocument> {
+  // Manual bounded indexing: the current validated public list must prove
+  // identity. Never cross to a linked CMS route or read files/OCR for a hint.
+  if(hintsOnly&&(!expected||expected.boardId!==board.id||expected.id!==id||expected.linkedNotice))
+    throw new NativeNoticeReadError("unregistered","The notice was not registered as a public HTML post");
   const linked = expected?.linkedNotice && noticeLocation(expected.linkedNotice);
   if (linked && expected) {
     const result = await readNsuNotice(linked.board, linked.id, reader, signal);
     return { ...result, entry: expected };
   }
   const url = htmlBoardUrl(board, id);
-  const page = await getHtml(url, signal);
-  const actual = page && htmlNoticeLocation(page.url);
-  if (!page || actual?.id !== id || actual.board.id !== board.id) throw new Error("The official notice could not be loaded");
+  const page = await getHtml(url, signal,hintsOnly?(candidate=>candidate===url):undefined);
+  if(!page)throw new NativeNoticeReadError("unreachable","The official notice could not be loaded");
+  const actual=htmlNoticeLocation(page.url);
+  if(actual?.id!==id||actual.board.id!==board.id||hintsOnly&&page.url!==url)
+    throw new NativeNoticeReadError("identity","The official notice could not be loaded");
   const $ = load(page.html);
   const fields = board.format === "admission" ? {
     root: ".bl_boardView", body: ".board-view__cont", title: ".bl_boardView_subject", posted: ".bl_boardView_infos dl", files: ".bl_boardView_infos a[href]",
@@ -178,13 +185,34 @@ export async function readHtmlNotice(board: HtmlBoard, id: number, reader: Reade
   const root = $(fields.root).first();
   const body = root.find(fields.body).first();
   const title = clean(root.find(fields.title).first().text());
-  if (!title || !body.length) throw new Error("The official notice body could not be recognized");
-  const posted = dateFrom(root.find(fields.posted).first().text()) || expected?.posted || "";
+  if (!title || !body.length) throw new NativeNoticeReadError("shape","The official notice body could not be recognized");
+  const field=root.find(fields.posted).first();
+  let pageDate=dateFrom(field.text());
+  if(hintsOnly){
+    const readFailure="The public HTML notice changed or could not be identified";
+    if(root.find("input[type=password], .b-secret, .fa-lock, [class*='icon-lock']").length)
+      throw new NativeNoticeReadError("restricted",readFailure);
+    if(!expected||title!==expected.title)throw new NativeNoticeReadError("listing-change",readFailure);
+    // A semantic datetime is accepted only on <time> inside the exact
+    // existing publication-date field. Never consult global head or prose.
+    if(field.is("[hidden], [aria-hidden=true], template"))throw new NativeNoticeReadError("date-unavailable",readFailure);
+    const scope=field.clone();
+    scope.find("script,style,template,noscript,[hidden],[aria-hidden=true]").remove();
+    const stamps=scope.is("time[datetime]")?[scope.attr("datetime")]:
+      scope.find("time[datetime]").toArray().map(node=>$(node).attr("datetime"));
+    const proof=nativePublicationDay(scope.text(),stamps);
+    if(proof.reason)throw new NativeNoticeReadError(proof.reason,readFailure);
+    if(proof.date!==expected.posted)throw new NativeNoticeReadError("listing-change",readFailure);
+    pageDate=proof.date;
+  }
+  const posted = pageDate || expected?.posted || "";
   const entry: NsuEntry = {
     ...expected, id, boardId: board.id, title, posted, modified: expected?.modified ?? posted, pinned: expected?.pinned ?? false,
   };
   const bundle = officialBody(body.html() ?? "", title, url);
   const bodyRead = bundle.passages.length > 0;
+  if(hintsOnly)return {entry,bundle,bodyOnly:true,bodyRead,attachments:expected?.attachments??0,attachmentsRead:0,
+    retryAttachments:true,imagesRead:0};
   let imagesRead = 0;
   if (shouldReadPoster(bundle)) {
     const images = [...new Set(body.find("img[src]").toArray().flatMap(img => {

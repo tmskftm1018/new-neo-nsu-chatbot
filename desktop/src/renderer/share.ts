@@ -1,6 +1,6 @@
 import type { HistoryItem, NoticeResult } from "../contracts.ts";
 import { relatedGuide, relatedCopy } from "./answer-copy.ts";
-import { claimCopy, labels, noteCopy, scheduleCopy, emptyMessage, sectionText } from "./answer-copy.ts";
+import { claimCopy, labels, scheduleCopy, emptyMessage, sectionText, presentNotes } from "./answer-copy.ts";
 
 export function shareText(item: HistoryItem) {
   const result = item.result;
@@ -55,8 +55,19 @@ export function shareText(item: HistoryItem) {
   );
   if (result.kind === "campus-info" && !sources.size)
     for (const link of result.sources) sources.add(link.label + " · " + link.url);
-  lines.push(...result.notes.filter(n => !related || !/인용으로 확인된 답변|공식 원문으로 확인하지 못한 항목/.test(n))
-    .filter((n) => /샘플|못했|없어|사용자 제공|보류|공식 원문으로 확인하지 못한 항목|직접 발췌|일시적으로 응답하지|첨부파일은 열지/.test(n)).map(noteCopy));
+  const complete=refs.length>0&&!result.notes.some(n=>/확인하지 못|보류했어요|충돌|서로 달라/.test(n))&&
+    (result.kind==="campus-info"?!result.sections.some(s=>/원문 발췌|원문 인용/.test(s.heading)):
+      result.items.every(i=>i.status==="supported"||i.status==="contradicted"));
+  const notes=result.notes.filter(n => {
+    if(related&&/인용으로 확인된 답변|공식 원문으로 확인하지 못한 항목/.test(n))return false;
+    // A per-file failure left over from a neighbouring candidate is not
+    // a limitation of a complete cited answer. Retain general verification
+    // caveats and failed attachments when the requested facts are missing.
+    const file=/^([^·]{1,180})\s+·\s+(?:첨부|PDF|문서|이미지).{0,35}(?:미확인|읽지 못|확인하기 어려)/.exec(n)?.[1].trim();
+    return !complete||!file||refs.some(e=>e.fileName===file);
+  });
+  const {intro,limits}=presentNotes(notes);
+  lines.push(...intro,...limits);
   if (sources.size) lines.push("", "공식 자료", ...sources);
   return lines.join("\n");
 }

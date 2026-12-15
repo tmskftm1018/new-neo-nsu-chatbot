@@ -113,9 +113,16 @@ export function createCampusCoverage(sites: Site[], directory?: string) {
     return state.has(url) || [...state.values()].some(site => site.entries.some(({ target }) => target.url === url));
   }
 
+  function listedTarget(matches:(target:CampusMenuTarget,owner:string)=>boolean) {
+    for(const site of state.values()){
+      const prior=site.entries.find(({target,result})=>!target.dynamic&&result.state!=="dynamic"&&matches(target,site.url));
+      if(prior)return prior.target;
+    }
+  }
+
   function searchKeys(base:string) {
     return new Map((state.get(base)?.entries ?? []).map(entry=>[entry.target.url,entry.keys ?? ""]));
   }
 
-  return { ready, searchKeys, status, listed, checked, nextBatch, save, hasLink };
+  return { ready, searchKeys, status, listed, checked, nextBatch, save, hasLink, listedTarget };
 }

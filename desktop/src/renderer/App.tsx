@@ -77,6 +77,7 @@ function CampusStatus({ rows, busy, refresh, close }: { rows: CampusBoardStatus[
   const images = rows.reduce((n,r) => n + (r.indexedImages ?? 0), 0);
   const pending = rows.reduce((n,r) => n + (r.remainingImages ?? 0), 0);
   const remaining = rows.reduce((n,r) => n + (r.remainingBodies ?? 0), 0);
+  const bulkPending = rows.reduce((n,r) => n + (r.remainingBulkBodies ?? r.remainingBodies ?? 0), 0);
   return <section className="results" aria-labelledby="campus-heading">
     <header className="result-title"><h2 id="campus-heading">남서울대 공지 수집 상태</h2>
       <p>본교·학과·입학처·도서관·생활관의 지원 게시판에서 목록을 대조하고 일부 글의 본문과 첨부를 확인합니다.</p></header>
@@ -90,10 +91,11 @@ function CampusStatus({ rows, busy, refresh, close }: { rows: CampusBoardStatus[
       <progress aria-label="본문·첨부 검색 가능 비율" value={indexed} max={listed} style={{width:"100%", accentColor:"#116955"}} />
       <p className="muted">검색어가 있는 글의 비율이에요. 답변할 때는 원문에서 근거를 다시 확인해요.</p>
       <div className="inline-actions">
-        {remaining > 0 && <button disabled={busy} onClick={() => refresh("bodies")}>본문 더 읽기 · {remaining.toLocaleString("ko-KR")}건 대기</button>}
+        {bulkPending > 0 && <button disabled={busy} onClick={() => refresh("bodies")}>본문 더 읽기 · {bulkPending.toLocaleString("ko-KR")}건 일괄 조회 대기</button>}
         {pending > 0 && <button disabled={busy} onClick={() => refresh("images")}>이미지 공지 읽기 · {pending.toLocaleString("ko-KR")}건 대기</button>}
       </div>
-      {(pending > 0 || remaining > 0) && <p className="muted">일괄 조회가 되는 게시판에서 한 번에 본문 최대 10쪽 또는 최근 이미지 공지 4건을 읽어요.</p>}
+      {(pending > 0 || bulkPending > 0) && <p className="muted">일괄 조회가 되는 게시판에서 한 번에 본문 최대 10쪽 또는 최근 이미지 공지 4건을 읽어요.</p>}
+      {remaining > bulkPending && <p className="muted">일괄 조회가 안 되는 게시판에도 아직 본문을 확인하지 않은 글이 {(remaining-bulkPending).toLocaleString("ko-KR")}건 있어요.</p>}
     </section>}
     {[...rows].sort((a, b) => Number(b.incomplete) - Number(a.incomplete)).map(row => <details className="result-card" key={row.url}>
       <summary><strong>{row.name}</strong> <span className="tag" data-tone={row.incomplete ? "amber" : "green"}>{row.incomplete ? "목록을 다 읽지 못했어요" : "목록 대조 완료"}</span></summary>

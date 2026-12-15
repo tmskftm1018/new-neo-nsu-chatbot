@@ -1,3 +1,11 @@
+import { indexedOriginalFirst, sameIndexedOriginalBody } from "./indexed-original-priority.ts";
+import { completeStoredNoticeListing, verifiedStoredNoticeBody } from "./campus-stored-original.ts";
+import { measureCampusCoverage } from "./campus-catalog-coverage.ts";
+import type { CoverageInput } from "./campus-catalog-coverage.ts";
+import type {UnifiedBudget} from "./unified-contract.ts";
+import {NativeNoticeReadError} from "./native-notice-proof.ts";
+import { makeRetrievalProfile } from "./retrieval-evidence.ts";
+import { campusPostingTime } from "./campus-dates.ts";
 import { noticeScopeGuard } from "./notice-scope.ts";
 import { htmlVersion } from "./html-tables.ts";
 import { titleMatches } from "./semantic-search.ts";
@@ -6,8 +14,8 @@ import { alternateTopic, gapScore, gapsFor } from "./investigation.ts";
 import type { Investigation } from "./investigation.ts";
 import { AppError } from "./providers.ts";
 import { needsMore, planQuestion, questionFocus } from "./question-plan.ts";
-import { extendBodyIndex, readBodyIndex } from "./body-index.ts";
-import { bodyKeys, bodyMatcher, imageKeys } from "./retrieval.ts";
+import { extendBodyIndex, extendHtmlBodyIndex, matchesBodyHint, readBodyIndex } from "./body-index.ts";
+import { anchorHits, bodyKeys, bodyMatcher, imageKeys, noticeAnchors } from "./retrieval.ts";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -32,9 +40,10 @@ type Listing = {
 type Detail = { textOnlyScans?: number; fetchedAt: string; modified: string; document?: NsuDocument };
 type Catalog = { keywords?: Record<string,{modified:string; text:string; ocr?:string}>; listings: Listing[]; details: Record<string, Detail> };
 export type RecentPost = { title: string; url: string; posted: string; bodyRead: boolean; bundle?: Bundle };
-type CampusAnswer = { more?:boolean; bundles: Bundle[]; note?: string; recentPosts?: RecentPost[] };
+type CampusAnswer = { cacheOnly?:boolean; more?:boolean; bundles: Bundle[]; note?: string; recentPosts?: RecentPost[] };
 type SearchOptions = {
   acceptsBody?:Reader["acceptsBody"];
+  verifyCachedBody?:NonNullable<Reader["acceptsBody"]>;
   preferNamed?:boolean;
   boardIds?: readonly number[];
   // Extend to a small number of exact, indexed title matches only. Never
@@ -52,10 +61,14 @@ type SearchOptions = {
   periodOrder?: (entry: NsuEntry) => number;
   intent?: string;
   run?: Investigation;
+  unifiedBudget?:UnifiedBudget;
+  unifiedRevision?:(entry:NsuEntry)=>boolean;
+  unifiedFields?:string[];
 };
 type Source = {
   list: (boards: readonly Board[], page: number, signal: AbortSignal, keyword?: string) => ReturnType<typeof listNsuNotices>;
   read: (board: Board, id: number, reader: Reader, signal: AbortSignal, entry?: NsuEntry) => Promise<NsuDocument>;
+  readTrialBody?: (board:Board,entry:NsuEntry,reader:Reader,signal:AbortSignal)=>Promise<NsuDocument>;
 };
 const isHtmlBoard = (board: Board): board is HtmlBoard => "format" in board;
 const source: Source = {
@@ -68,10 +81,32 @@ const source: Source = {
   read(board, id, reader, signal, entry) {
     return isHtmlBoard(board) ? readHtmlNotice(board, id, reader, signal, entry) : readNsuNotice(board, id, reader, signal, entry);
   },
+  async readTrialBody(board,entry,reader,signal){
+    if(!isHtmlBoard(board))return readNsuNotice(board,entry.id,reader,signal,entry);
+    const doc=await readHtmlNotice(board,entry.id,reader,signal,entry,undefined,true);
+    return {...doc,bundle:{...doc.bundle,passages:doc.bundle.passages.map(p=>({...p,postedAt:doc.entry.posted,modifiedAt:doc.entry.modified,board:board.name}))}};
+  },
 };
+// The pilot is deliberately restricted to the original public body, not
+// PDF, image, user documents, OCR, attachments or account lookups.
+const bodyReader:Reader={read:async()=>null,image:async()=>undefined,localPdf:async()=>[]};
 const campusBoards: readonly Board[] = [...htmlBoards, ...nsuBoards];
 const freshFor = 10 * 60_000;
 const revalidatedFor = 24 * 60 * 60_000;
+const cachedListingFor = 10 * 60_000;
+const statusQuery = /최근|최신|현재|오늘|지금|이번|다음|바뀌|변경|정정|연장|취소|재공고|올해|신청할\s*수|가능|마감\s*됐|접수\s*중|언제\s*까지\s*신청|비교|첨부|예외|제외/;
+const revisionTitle=/정정|수정|변경|연장|취소|재공고|폐지|추가\s*모집/;
+
+function ageIsFresh(value:string, now:number, ttl:number) {
+  const age=now-Date.parse(value);
+  return age >= 0 && age < ttl;
+}
+
+function historicalQuestion(query:string, now:number) {
+  const years=[...new Set(query.match(/(?<!\d)20\d{2}(?=\s*(?:학년도|년))/g)??[])];
+  const year=Number(new Intl.DateTimeFormat("en",{timeZone:"Asia/Seoul",year:"numeric"}).format(now));
+  return years.length===1 && Number(years[0])<year && !statusQuery.test(query);
+}
 
 // Reuse expensive OCR/PDF results only after seeing the same public CMS
 // revision in the current response. HTML board dates are often only day-precise.
@@ -190,6 +225,9 @@ function noticeScope(query: string, scopeQuestion = query) {
   const asksDormitory = /기숙사|생활관|엘림/.test(scopeQuestion);
   const asksAdmissionBoard = /입학처|입학안내/.test(scopeQuestion);
   const asksLibraryBoard = /도서관|열람실|도서대출/.test(scopeQuestion);
+  const mainKind=[{id:2,test:/학사\s*(?:공지|게시판)/},{id:3,test:/장학\s*(?:공지|게시판)/},
+    {id:782,test:/비교과\s*(?:공지|게시판)/},{id:1,test:/일반\s*(?:공지|게시판)/}]
+    .filter(({test})=>test.test(scopeQuestion));
   const libraryCategory = /학술\s*공지/.test(scopeQuestion) ? "2" : /일반\s*공지/.test(scopeQuestion) ? "1" : undefined;
   const departmentCategory = /학과\s*소식/.test(scopeQuestion) ? "news" : /학사\s*공지/.test(scopeQuestion) ? "academic" : undefined;
   if (asksDormitory) locations.push(new URL("https://elimdorm.nsu.ac.kr/"));
@@ -219,7 +257,8 @@ function noticeScope(query: string, scopeQuestion = query) {
       (departmentCategory ? board.category === departmentCategory : board.category !== "news");
   });
   const boards = locations.length || namedHtmlBoards.length ? [...namedCmsBoards, ...namedHtmlBoards]
-    : nsuBoards.filter(board => board.host === "www.nsu.ac.kr" || (!recent && board.host === "cs.nsu.ac.kr"));
+    : mainKind.length===1 ? nsuBoards.filter(board=>board.id===mainKind[0].id)
+      : nsuBoards.filter(board => board.host === "www.nsu.ac.kr" || (!recent && board.host === "cs.nsu.ac.kr"));
   return { boards, terms, recent };
 }
 
@@ -227,13 +266,14 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
   // Reuse successful first-page reads only inside one investigation. Never
   // share a rejected lookup, an abort signal or a snapshot across questions.
   const lists=new WeakMap<Investigation,Map<string,NsuEntry[]>>();
+  const supplemental = new WeakMap<Investigation,number>();
   const path = directory ? join(directory, "nsu-notices.json") : undefined;
   let memory = empty();
   let bodyIndex: Awaited<ReturnType<typeof readBodyIndex>> | undefined;
   const bulk = async () => bodyIndex ??= await readBodyIndex(directory);
   const currentHint = (entry: NsuEntry) => {
     const hint = bodyIndex?.[keyOf(entry)];
-    return hint?.modified === entry.modified ? hint : undefined;
+    return matchesBodyHint(entry,hint) ? hint : undefined;
   };
 
   async function load(): Promise<Catalog> {
@@ -329,6 +369,9 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       const attempted = details.filter(({ detail }) => detail);
       const bodyRead = attempted.filter(({ detail }) => detail?.document?.bodyRead).length;
       const bodyOcrRead = attempted.filter(({ detail }) => !detail?.document?.bodyRead && hasBodyOcr(detail?.document)).length;
+      const checkedBody = (entry:NsuEntry) => Boolean(currentHint(entry) ||
+        catalog.keywords?.[keyOf(entry)]?.modified===entry.modified ||
+        catalog.details[keyOf(entry)]?.document?.entry.modified===entry.modified);
       const attachmentCount = ({ entry, detail }: (typeof details)[number]) => Math.max(entry.attachments ?? 0, detail?.document?.attachments ?? 0);
       return [{
         name: board.name, url: isHtmlBoard(board) ? htmlBoardUrl(board) : boardUrl(board),
@@ -347,7 +390,8 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
           return currentHint(entry)?.ocr || (local?.modified === entry.modified && local.ocr);
         }).length,
         remainingImages: listing.entries.filter(entry => imageCandidate(catalog, entry)).length,
-        remainingBodies: isHtmlBoard(board) ? 0 : listing.entries.filter(entry => !currentHint(entry)).length,
+        remainingBodies: listing.entries.filter(entry=>!checkedBody(entry)).length,
+        remainingBulkBodies: isHtmlBoard(board)?0:listing.entries.filter(entry=>!checkedBody(entry)).length,
         outsideNumbering: listing.outsideNumbering, lastAttemptFailed: listing.lastAttemptFailed,
         attachmentsInAttemptedPosts: attempted.reduce((sum, item) => sum + attachmentCount(item), 0),
         attachmentsRead: details.reduce((sum, { detail }) => sum + (detail?.document?.attachmentsRead ?? 0), 0),
@@ -362,6 +406,16 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     bodyIndex = result.rows;
     signal.throwIfAborted();
     return result;
+  }
+
+  // Not called from initial sync or a student question. Operators may
+  // invoke this bounded lane deliberately on a copy of an existing profile.
+  async function refreshHtmlBodyHints(signal:AbortSignal){
+    if(!directory||api!==source)return;
+    const catalog=await load();
+    const result=await extendHtmlBodyIndex(directory,catalog.listings,signal);
+    bodyIndex=result.rows;
+    return {processed:result.processed,failed:result.failed};
   }
 
   async function refresh(signal: AbortSignal, { readBodies = true, task = "all" }: {
@@ -424,6 +478,9 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
   async function search(query: string, signal: AbortSignal, scopeQuestion = query, options?: SearchOptions): Promise<CampusAnswer> {
     const catalog = await load();
     const { boards: scopedBoards, terms, recent } = noticeScope(query, scopeQuestion);
+    // A search may discover other boards later. Exact-title priority never
+    // promotes an original outside the question's explicitly declared route.
+    const initialScope = new Set(scopedBoards.map(board=>board.id));
     if (options?.discoverTitles && !options.boardIds && !relatedDepartments(scopeQuestion).length &&
         !/입학처|도서관|생활관|기숙사|학과|대학원/.test(scopeQuestion)) {
       const score=options.discoveryScore;
@@ -438,14 +495,33 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     const boards = options?.boardIds ? scopedBoards.filter(board => options.boardIds!.includes(board.id)) : scopedBoards;
     if (!boards.length) return { bundles: [], note: "요청한 학과의 별도 공지 게시판은 아직 앱에서 목록을 직접 확인할 수 없어요." };
     if (!terms.length && !recent) return { bundles: [], note: "남서울대 공지에서 찾을 사업명이나 주제를 더 구체적으로 적어 주세요." };
-    const years = query.match(/20\d{2}/g) ?? [];
+    const intent=options?.intent ?? scopeQuestion;
+    const guard=noticeScopeGuard(intent);
+    const years = query.match(/20\d{2}/g) ?? (guard.year?[guard.year]:[]);
     const semesters = [...new Set([...query.matchAll(/(?<!\d)([12])\s*학기/g)].map(match => match[1]))];
     const semester = academicTerm(query, true)?.semester ?? (semesters.length === 1 ? semesters[0] : undefined);
     const ordered = [...terms].sort((a, b) => b.length - a.length);
     const focus = !recent && !options?.keyword ? questionFocus(query) : undefined;
-    const keyword = options?.keyword ?? focus ?? ordered[0];
-    const alternative = !recent && !options?.keyword && !options?.exclude?.size
-      ? [...planQuestion(query).topics, ...ordered].find(key => key !== keyword && !/^(?:신청|마감|제출|알려|어디|방법|대상|필요한|문의|연락처)$/.test(key))
+    const profile=makeRetrievalProfile(intent,guard,ordered);
+    const validTitle=(title:string)=>guard.validTitle(title)&&profile.acceptsTitle(title)&&
+      (!guard.libraryRegular||!guard.term||profile.regular(title));
+    const desired=options?.unifiedFields??planQuestion(intent).fields;
+    const acceptsEntry=(entry:NsuEntry,body=false,semantic=false)=>
+      !options?.accepts||options.accepts(entry,body,semantic)||
+      // Generic notice topic rules may read '휴학생' as a request for a
+      // separate leave-of-absence notice. An exact sponsor and type are
+      // stronger identity for the ordinary named-program route only.
+      (options.preferNamed&&!options.keyword&&!options.narrowTitles&&!options.listCandidates&&
+        profile.exactScholarship(entry.title)&&profile.confident(entry));
+    const moreEvidence=(found:Bundle[])=>needsMore(intent,found)||
+      (profile.requiresSameDocument&&!found.some(profile.completeTyped));
+    const keyword = options?.keyword ?? guard.named?.keyword ?? (guard.libraryRegular ? "운영" : undefined) ?? focus ?? ordered[0];
+    const lexicalAnchors=noticeAnchors(focus??query);
+    const alternative = !recent && !guard.libraryRegular && !options?.keyword && !options?.exclude?.size
+      ? [...lexicalAnchors,...planQuestion(query).topics,...ordered].find(key =>
+          /^[가-힣A-Za-z]{2,18}$/.test(key)&&compact(key)!==compact(keyword??"")&&
+          (!keyword||!compact(keyword).includes(compact(key))||/[\s·()-]/.test(keyword))&&
+          !/^(?:신청|마감|제출|알려|어디|방법|대상|필요한|문의|연락처|장소|기간|시간|프로그램)$/.test(key))
       : undefined;
     const groups = new Map<string, Board[]>();
     for (const board of boards) {
@@ -454,17 +530,85 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       group.push(board);
       groups.set(key, group);
     }
-    const queriedGroups = [...groups.values()];
+    let queriedGroups = [...groups.values()];
     const run = options?.run;
-    const lookup=async(group:Board[],term?:string)=>{
+    const trace=run&&(run.stats.sourceDiscovery??={boardScopes:0,indexedWithBody:0,listedCandidates:0,opened:0,
+      acceptedBodies:0,keywordRetries:0});
+    if(trace)trace.boardScopes+=boards.length;
+    // Prepare local candidates and versioned search hints before the live
+    // list request. Live results still govern revision/freshness.
+    const selected = new Set(boards.map(board => board.id));
+    const indexed = catalog.listings.filter(listing => selected.has(listing.boardId))
+      .flatMap(listing => listing.entries).map(entry => [keyOf(entry), entry] as const);
+    const storedCorpus=new Map<string,string>();
+    const indexedByKey=new Map(indexed);
+    const unifiedBudget=options?.unifiedBudget;
+    if(unifiedBudget&&options?.unifiedRevision&&indexed.some(([,entry])=>options.unifiedRevision!(entry)))unifiedBudget.possibleRevision=true;
+    const hintText=(entry:NsuEntry,key:string)=>{
+      const local=catalog.keywords?.[key], hint=currentHint(entry);
+      const body=hint?hint.text+" "+(hint.ocr??""):"";
+      const extra=local?.modified===entry.modified?local.text+" "+(local.ocr??""):"";
+      return (body||extra)?body+" "+extra:"";
+    };
+    if (!recent) {
+      await bulk();
       signal.throwIfAborted();
-      const id=JSON.stringify([group.map(b=>b.id),term]);
+      for(const [key,e] of indexed){
+        if(!validTitle(e.title))continue;
+        const text=hintText(e,key);
+        if(text)storedCorpus.set(key,text);
+      }
+    }
+    if(trace)trace.indexedWithBody+=storedCorpus.size;
+    const now=Date.now();
+    if(options?.verifyCachedBody && options.accepts && !recent && historicalQuestion(options.intent??scopeQuestion,now)){
+      const listings=boards.map(board=>catalog.listings.find(row=>row.boardId===board.id));
+      const fresh=listings.every(l=>l && !l.incomplete && !l.lastAttemptFailed &&
+        l.restricted===0 && ageIsFresh(l.checkedAt,now,cachedListingFor));
+      if(fresh){
+        const entries=listings.flatMap(l=>l!.entries);
+        const eligible=entries.filter(e=>validTitle(e.title)&&options.accepts!(e)&&!options.exclude?.has(entryUrl(e)));
+        const narrowed=options.narrowTitles?.(eligible);
+        const matches=eligible.filter(e=>!narrowed||narrowed(e));
+        // Be conservative about an amendment in these fresh scoped listings,
+        // including one whose title did not pass the ordinary ranker.
+        if(matches.length===1&&!entries.some(e=>revisionTitle.test(e.title)
+          && guard.validTitle(e.title) && (!years.length||years.some(y=>e.title.includes(y)||e.posted.startsWith(y))))){
+          const [entry]=matches;
+          const detail=catalog.details[keyOf(entry)];
+          const doc=detail?.document;
+          if(doc?.bodyRead && !doc.bodyOnly && !doc.retryAttachments && !doc.attachments && !entry.linkedNotice &&
+            doc.bundle.htmlVersion===htmlVersion && doc.entry.title===entry.title && doc.entry.posted===entry.posted &&
+            ageIsFresh(detail.fetchedAt,now,freshFor) && recentEnough(detail,entry,freshFor) &&
+            campusPostingTime(entry.posted)<now && guard.validBundle(doc.bundle) && !doc.bundle.notices.length){
+            signal.throwIfAborted();
+            const complete=await options.verifyCachedBody(doc.bundle);
+            signal.throwIfAborted();
+            if(complete){
+              if(run)run.stats.reused=(run.stats.reused??0)+1;
+              if(trace)trace.acceptedBodies++;
+              return {cacheOnly:true,bundles:[doc.bundle],
+                recentPosts:[{title:doc.bundle.title,url:doc.bundle.url,posted:entry.posted,bodyRead:true,bundle:doc.bundle}]};
+            }
+          }
+        }
+      }
+    }
+    const lookup=async(group:Board[],term?:string,page=1)=>{
+      signal.throwIfAborted();
+      const id=JSON.stringify([group.map(b=>b.id),term,page]);
       const cached=run && lists.get(run)?.get(id);
       if(cached && run){
         run.stats.reusedLists=(run.stats.reusedLists??0)+1;
         return cached.slice();
       }
-      const rows=(await api.list(group,1,signal,term)).entries;
+      if(unifiedBudget){
+        if(unifiedBudget.possibleRevision||unifiedBudget.listRequests>=unifiedBudget.maxLists)return [];
+        unifiedBudget.listRequests++;
+      }
+      const rows=(await api.list(group,page,signal,term)).entries;
+      if(unifiedBudget&&options?.unifiedRevision&&rows.some(entry=>group.some(b=>b.id===entry.boardId)&&
+        options.unifiedRevision!(entry)))unifiedBudget.possibleRevision=true;
       signal.throwIfAborted();
       if(run){
         if(!lists.has(run))lists.set(run,new Map());
@@ -472,21 +616,94 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       }
       return rows;
     };
-    const retried = new Set<Board[]>();
-    const remote = await parallel(queriedGroups, 2, async group => {
-      try {
-        const rows = await lookup(group,keyword);
-        if (rows.length || !alternative) return rows;
-        signal.throwIfAborted();
-        retried.add(group);
-        return await lookup(group,alternative);
-      }
-      catch { signal.throwIfAborted(); return null; }
+    // Use title identity/term before any retry. An irrelevant result with
+    // the same literal noun does not satisfy the requested public scope.
+    const exactRequestedTerm=(e:NsuEntry)=>{
+      const term=academicTerm(e.title,true), posted=campusPostingTime(e.posted);
+      return Boolean(guard.term&&options?.accepts&&options.keyword&&validTitle(e.title)&&
+        term?.year===guard.term.year&&term.semester===guard.term.semester&&
+        Number.isFinite(posted)&&posted<=Date.now());
+    };
+    const scoped=(e:NsuEntry)=>(profile.confident(e)||exactRequestedTerm(e))&&acceptsEntry(e)&&
+      !options?.exclude?.has(entryUrl(e));
+    const storedMatches=indexed.map(([,e])=>e).filter(scoped);
+    if(!recent&&storedMatches.length&&queriedGroups.length>1&&!options?.listCandidates&&!options?.periodOrder){
+      const boardStrength=new Map<number,number>();
+      for(const e of storedMatches)boardStrength.set(e.boardId,Math.max(boardStrength.get(e.boardId)??0,profile.titleWeight(e.title)));
+      const priority=(group:Board[])=>Math.max(...group.map(board=>boardStrength.get(board.id)??0));
+      queriedGroups=queriedGroups.slice().sort((a,b)=>priority(b)-priority(a));
+    }
+    let localSupplemental=0;
+    const reserveSupplemental=()=>{
+      const used=run?supplemental.get(run)??0:localSupplemental;
+      if(used>=4)return false;
+      if(run)supplemental.set(run,used+1);else localSupplemental++;
+      return true;
+    };
+    const retried=new Set<Board[]>();
+    function inGroup(e:NsuEntry,group:Board[]){
+      return group.some(b=>b.id===e.boardId);
+    }
+    function relevantPrimary(e:NsuEntry){
+      const posted=campusPostingTime(e.posted);
+      if(!validTitle(e.title)||!acceptsEntry(e)||options?.exclude?.has(entryUrl(e))||!Number.isFinite(posted)||posted>Date.now())return false;
+      // Exact term/name guards retain their existing confidence rules.
+      return scoped(e)||(!guard.named&&!guard.term&&!guard.libraryRegular&&
+        lexicalAnchors.length>0&&anchorHits(e.title,lexicalAnchors)>=Math.min(options?.accepts?1:2,lexicalAnchors.length));
+    }
+    const remote=await parallel(queriedGroups,2,async group=>{
+      try{return (await lookup(group,keyword)).filter(e=>inGroup(e,group));}
+      catch{signal.throwIfAborted();return null;}
     });
-    const matches = new Map(remote.flatMap(rows => rows ?? []).map(row => [keyOf(row), row]));
-    const selected = new Set(boards.map(board => board.id));
-    const indexed = catalog.listings.filter(listing => selected.has(listing.boardId))
-      .flatMap(listing => listing.entries).map(entry => [keyOf(entry), entry] as const);
+    const matches=new Map(remote.flatMap(rows=>rows??[]).map(row=>[keyOf(row),row]));
+    const pickedGroups=queriedGroups.map((group,index)=>({group,index,rows:remote[index]}))
+      .filter(({group,rows})=>rows!==null&&!rows.some(relevantPrimary)&&
+        (!storedMatches.some(e=>inGroup(e,group))||statusQuery.test(intent)));
+    if(alternative&&!options?.listCandidates&&!options?.periodOrder){
+      for(const {group} of pickedGroups.slice(0,2)){
+        if(!reserveSupplemental())break;
+        retried.add(group);
+        if(trace)trace.keywordRetries++;
+        try{
+          const rows=(await lookup(group,alternative)).filter(e=>inGroup(e,group));
+          for(const entry of rows)if(relevantPrimary(entry))matches.set(keyOf(entry),entry);
+          if(rows.some(relevantPrimary))break;
+        }catch{signal.throwIfAborted();}
+      }
+    }
+    const primaryHasMatch=[...matches.values()].some(scoped);
+    const archiveLookup=Boolean(guard.term&&options?.accepts&&options.keyword&&!guard.named&&!guard.libraryRegular);
+    const explicitlyFocused=guard.named||guard.libraryRegular||archiveLookup||Boolean((guard.year||guard.term)&&focus);
+    if (!unifiedBudget && !recent && !primaryHasMatch && explicitlyFocused && !options?.periodOrder && !options?.exclude?.size &&
+      (!storedMatches.length||statusQuery.test(intent))) {
+      const groups = queriedGroups.filter(group=>group.some(b=>selected.has(b.id)));
+      const libraryGroups = groups.filter(group=>group.length===1 && isHtmlBoard(group[0]) && group[0].format==="library");
+      const extra: {group:Board[];term:string|undefined;page:number}[]=[];
+      if(guard.libraryRegular && libraryGroups.length){
+        const [general]=libraryGroups;
+        const exact=guard.term?guard.term.semester+"학기 운영":"학기 중 운영";
+        // The title-only form may match a contiguous substring. Loosen the
+        // query by one noun without loosening the scope checks on the result.
+        const plain=guard.term?guard.term.semester+"학기":"이용안내";
+        extra.push({group:general,term:exact,page:1},{group:general,term:plain,page:1},
+          {group:general,term:plain,page:2},{group:general,term:keyword,page:2});
+      }else{
+        const orderedGroups=groups.map((group,i)=>({group,i,count:storedMatches.filter(e=>group.some(b=>b.id===e.boardId)).length}))
+          .sort((a,b)=>b.count-a.count||a.i-b.i).slice(0,2);
+        const alias=profile.alternateKeyword(keyword,storedMatches.map(e=>e.title).slice(0,8));
+        for(const {group} of orderedGroups) if(!archiveLookup&&alias&&alias!==alternative)extra.push({group,term:alias,page:1});
+        for(const {group} of orderedGroups) if(keyword)extra.push({group,term:keyword,page:2});
+        for(const {group} of orderedGroups) if(archiveLookup&&keyword)extra.push({group,term:keyword,page:3});
+      }
+      for(const {group,term,page} of extra){
+        if(!reserveSupplemental())break;
+        signal.throwIfAborted();
+        let added:NsuEntry[];
+        try{added=await lookup(group,term,page);}catch{signal.throwIfAborted();continue;}
+        for(const e of added)if(inGroup(e,group))matches.set(keyOf(e),e);
+        if(added.some(e=>inGroup(e,group)&&scoped(e)))break;
+      }
+    }
     const unavailableBoards = new Set(queriedGroups.flatMap((group, index) => remote[index] === null ? group.map(board => board.id) : []));
     const recentlyRead = Object.values(catalog.details).flatMap(detail => {
       const entry = detail.document?.entry;
@@ -494,21 +711,17 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
         ? [[keyOf(entry), entry] as const] : [];
     });
     const candidates = new Map([...indexed, ...recentlyRead, ...matches]);
-    const corpus = new Map<string, string>();
-    if (!recent) {
-      await bulk();
-      for (const [key, entry] of candidates) {
-        if (!selected.has(entry.boardId)) continue;
-        const local = catalog.keywords?.[key];
-        const hint = currentHint(entry);
-        const body = hint ? hint.text + (hint.ocr ? " " + hint.ocr : "") : "";
-        const extra = local?.modified === entry.modified ? local.text + " " + (local.ocr ?? "") : "";
-        if (body || extra) corpus.set(key, body + " " + extra);
-      }
+    if(trace)trace.listedCandidates+=matches.size;
+    const corpus = storedCorpus;
+    if(!recent)for (const [key,entry] of [...recentlyRead,...matches]) {
+      const old=indexedByKey.get(key);
+      if(old?.modified===entry.modified&&old.title===entry.title)continue;
+      corpus.delete(key);
+      if(!selected.has(entry.boardId)||!validTitle(entry.title))continue;
+      const text=hintText(entry,key);
+      if(text)corpus.set(key,text);
     }
     const { hits: byBody, relevant } = bodyMatcher(focus ?? query, corpus);
-    const intent = options?.intent ?? query;
-    const guard = noticeScopeGuard(intent);
     const semanticPool = recent || options?.keyword || options?.periodOrder || options?.listCandidates || !run?.semantic
       ? [] : [...candidates.values()].filter(e=>{
         const posted = Date.parse(e.posted);
@@ -517,11 +730,27 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       }).sort(newest);
     const similar = await titleMatches(run?.semantic,intent,semanticPool.map(e=>e.title));
     const semanticIds = new Set(semanticPool.filter(e=>similar.has(titleText(e.title))).map(keyOf));
-    const eligible = [...candidates.values()].filter(entry => selected.has(entry.boardId) && guard.validTitle(entry.title) &&
-      (!options?.accepts || options.accepts(entry,byBody.has(keyOf(entry)),semanticIds.has(keyOf(entry)))) && !options?.exclude?.has(entryUrl(entry)));
+    const eligible = [...candidates.values()].filter(entry => selected.has(entry.boardId) && validTitle(entry.title) &&
+      acceptsEntry(entry,byBody.has(keyOf(entry)),semanticIds.has(keyOf(entry))) && !options?.exclude?.has(entryUrl(entry)));
+    if(unifiedBudget)for(const entry of eligible)unifiedBudget.listed.add(keyOf(entry));
     const narrowed = options?.narrowTitles?.(eligible);
     const periodOrder = options?.periodOrder;
     const latestPeriod = periodOrder ? eligible.reduce((max, entry) => Math.max(max, periodOrder(entry)), -Infinity) : undefined;
+    // Do not open new boards or add requests. In the already-scoped CMS
+    // catalogue, a unique exact dated original may consume an existing
+    // detail slot ahead of same-name variants. No effect on audits, lists,
+    // recent/current queries, specialised passes or unified routing.
+    const declaredAuthority=relatedDepartments(scopeQuestion).length===1||
+      /(?:본교|남서울대(?:학교)?)\s*(?:비교과|일반|학사|장학)\s*(?:공지|게시판)/.test(scopeQuestion);
+    const namedArchive=process.env.NEO_INDEXED_ORIGINAL_PRIORITY==="1"&&declaredAuthority&&!recent&&!unifiedBudget&&
+      options?.preferNamed&&!options.keyword&&!options.listCandidates&&!periodOrder&&
+      !options.narrowTitles&&!options.exclude?.size&&guard.named&&guard.year&&
+      !/비교(?!과)|맞아|맞나요|전체|목록|최신|최근|현재|오늘|지금|이번|다음|정정|수정|추가\s*모집|연장|취소|후기|결과|합격자/.test(intent)
+      ? {name:guard.named.officialName,year:guard.year,semester:guard.term?.semester,
+         namedAccepts:guard.named.accepts,titleOk:validTitle}:undefined;
+    const prioritised=namedArchive?indexedOriginalFirst({known:namedArchive,eligible:eligible.filter(e=>initialScope.has(e.boardId)),indexed:indexedByKey,
+      participants:[...candidates.values()].filter(e=>initialScope.has(e.boardId)),
+      canonical:e=>boardById.has(e.boardId)&&!e.linkedNotice?entryUrl(e):undefined,now:Date.now()}):undefined;
     // Try highly specific title matches before starting expensive OCR on
     // weak hits. Revision audits and broad listing queries keep their order.
     const anchors=options?.preferNamed && !recent && !narrowed && !options.keyword &&
@@ -536,12 +765,22 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       return hits.length>=2 && hits.join("").length>=10;
     };
     const prefer=anchors.length>=2 && !eligible.some(e=>/정정|수정|추가|연장|변경|취소|재공고/.test(e.title)&&anchors.some(w=>compact(e.title).includes(w)));
+    const affinity=(entry:NsuEntry)=>{
+      if(lexicalAnchors.length<2||recent||options?.listCandidates||options?.keyword||periodOrder||
+        /정정|수정|변경|연장|재공고|취소/.test(intent))return 0;
+      return anchorHits(entry.title,lexicalAnchors)>=2 ? 2 : byBody.has(keyOf(entry)) ? 1 : 0;
+    };
     const ranked = eligible.filter(entry => (!narrowed || narrowed(entry)) && (!periodOrder || periodOrder(entry) === latestPeriod)).map(entry => ({ entry,
-      score: rank(entry, terms, years, semester, recent || matches.has(keyOf(entry)) || byBody.has(keyOf(entry)) || semanticIds.has(keyOf(entry))),
+      score: rank(entry, terms, years, semester, recent || matches.has(keyOf(entry)) || byBody.has(keyOf(entry)) || semanticIds.has(keyOf(entry)) || profile.confident(entry)),
       titleMatch: keyword && compact(entry.title).includes(compact(keyword)) ? 2
         : semanticIds.has(keyOf(entry)) ? 1.5 : Number(rank(entry, terms, years, semester, false) >= 0 || byBody.has(keyOf(entry))),
     })).filter(row => row.score >= 0).sort((a, b) =>
+      (prioritised ? Number(keyOf(b.entry)===prioritised)-Number(keyOf(a.entry)===prioritised):0) ||
       (prefer ? Number(named(b.entry))-Number(named(a.entry)):0) ||
+      (recent || options?.listCandidates&&!unifiedBudget || periodOrder ? 0 :
+        affinity(b.entry)-affinity(a.entry) ||
+        profile.titleWeight(b.entry.title)-profile.titleWeight(a.entry.title) ||
+        gapScore(corpus.get(keyOf(b.entry))??"",desired)-gapScore(corpus.get(keyOf(a.entry))??"",desired)) ||
       (recent ? 0 : b.titleMatch - a.titleMatch) ||
       newest(a.entry, b.entry) || b.score - a.score).slice(0, recent ? 4 : 12);
     const documents: (NsuDocument | undefined)[] = [];
@@ -558,10 +797,50 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       signal.throwIfAborted();
       const batch = ranked.slice(documents.length,documents.length+wanted-readable);
       const results = await parallel(batch, 2, async ({entry}) => {
-        const doc = await readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry, matches.get(keyOf(entry)), run, options?.methodOnly,
-          ranked.length===1 && !entry.linkedNotice ? options?.acceptsBody : undefined);
+        if(trace)trace.opened++;
+        const board=boardById.get(entry.boardId)!;
+        let doc:NsuDocument|undefined;
+        if(unifiedBudget){
+          const id=keyOf(entry);
+          if(unifiedBudget.possibleRevision||unifiedBudget.detailRequests>=unifiedBudget.maxDetails||
+            unifiedBudget.attempted.has(id)||entry.linkedNotice)return;
+          unifiedBudget.attempted.add(id);
+          unifiedBudget.detailRequests++;
+          try {
+            doc=await (api.readTrialBody?api.readTrialBody(board,entry,bodyReader,signal):
+              api.read(board,entry.id,bodyReader,signal,entry));
+          } catch (error) {
+            signal.throwIfAborted();
+            if(error instanceof NativeNoticeReadError){
+              const counts=unifiedBudget.nativeFailures??={};
+              counts[error.stage]=(counts[error.stage]??0)+1;
+            }
+            return;
+          }
+          if(doc.entry.id!==entry.id||doc.entry.boardId!==entry.boardId||doc.entry.title!==entry.title||
+             doc.entry.posted!==entry.posted||doc.entry.modified!==entry.modified||
+             doc.bundle.title!==entry.title||doc.bundle.url!==entryUrl(entry))return;
+          // A public body-only adapter may omit a duplicate posting stamp
+          // from its passages. Only this exact verified original's entry
+          // can provide it, never a fetch time, cache stamp or title year.
+          const postedAt=doc.entry.posted;
+          if(!Number.isFinite(campusPostingTime(postedAt)))return;
+          const original=doc.bundle.url;
+          doc={...doc,bundle:{...doc.bundle,passages:doc.bundle.passages.flatMap(p=>{
+            if(p.kind!=="official"||p.extraction||p.fileName||p.page||p.locator||
+              p.url!==original||p.title!==doc!.entry.title||p.publisherUrl&&p.publisherUrl!==original||
+              p.postedAt&&campusPostingTime(p.postedAt)!==campusPostingTime(postedAt))return [];
+            return [{...p,postedAt,publisherUrl:original}];
+          })}};
+          if(doc.bodyRead&&doc.bundle.passages.length)unifiedBudget.opened.add(id);
+        } else {
+          doc=await readOne(catalog,board,entry.id,signal,entry,matches.get(keyOf(entry)),run,options?.methodOnly,
+            ranked.length===1&&!entry.linkedNotice?options?.acceptsBody:undefined);
+        }
           if (!doc || (narrowed && !narrowed(doc.entry))) return;
-          if(!guard.validBundle(doc.bundle)){
+          if(namedArchive&&keyOf(entry)===prioritised&&(!doc.bodyRead||
+            !sameIndexedOriginalBody(entry,doc.entry,doc.bundle,entryUrl(entry),namedArchive)))return;
+          if(!guard.validBundle(doc.bundle)||!validTitle(doc.bundle.title)){
             // A positive opposite half-year in the body is a scope mismatch.
             // An unread post or one without a clear period remains unresolved.
             if(guard.half && doc.bodyRead && doc.entry.title===entry.title){
@@ -590,22 +869,22 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
         const passages = doc.bundle.passages;
         const hit = passages.some(p => p.kind === "official" && !p.extraction && relevant(normalized(p.text))) ||
           relevant(imageKeys(passages));
-        if (options?.accepts && !options.accepts(doc.entry, hit, semanticHit)) return undefined;
-        if (rank(doc.entry, terms, years, semester, semanticHit || hit || Boolean(subject) || matches.has(keyOf(entry))) < 0) return undefined;
+        if (!acceptsEntry(doc.entry, hit, semanticHit)) return undefined;
+        if (rank(doc.entry, terms, years, semester, semanticHit || hit || Boolean(subject) || matches.has(keyOf(entry)) || profile.confident(doc.entry)) < 0) return undefined;
         return doc;
       });
       documents.push(...results);
       readable += results.filter(doc=>doc?.bundle.passages.length).length;
       const examined=documents.flatMap(d=>d?[d.bundle]:[]);
       if(probing){
-        if(readable===precise && !needsMore(intent,examined))break;
+        if(readable===precise && !moreEvidence(examined))break;
         probing=false;
         wanted=4;
       }
       if (recent || (readable < wanted && documents.length < ranked.length)) continue;
-      if (expanded || !needsMore(intent,examined)) break;
+      if (expanded || !moreEvidence(examined)) break;
       const gaps = gapsFor(intent,examined);
-      const canExpand = run && !options?.keyword && !periodOrder && !options?.listCandidates && !options?.exclude?.size;
+      const canExpand = run && !unifiedBudget && !options?.keyword && !periodOrder && !options?.listCandidates && !options?.exclude?.size;
       const alias = canExpand && documents.length >= ranked.length && ranked.length < 12
         ? alternateTopic(query,keyword,ranked.map(r=>r.entry.title),gaps) : undefined;
       if (documents.length >= ranked.length && !alias) break;
@@ -613,16 +892,18 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       expanded=true;
       if (alias) {
         const seen = new Set(ranked.map(r=>keyOf(r.entry)));
-        const responses=await parallel(queriedGroups.filter(g=>alias.term!==alternative || !retried.has(g)).slice(0,2),2,async group=>{
-            try { return await lookup(group,alias.term); }
+        const permittedGroups=queriedGroups.filter(g=>alias.term!==alternative || !retried.has(g)).slice(0,2)
+          .filter(()=>reserveSupplemental());
+        const responses=await parallel(permittedGroups,2,async group=>{
+            try { return (await lookup(group,alias.term)).filter(e=>inGroup(e,group)); }
           catch { signal.throwIfAborted(); return []; }
         });
         for(const entry of responses.flat().sort(newest)) {
           const k=keyOf(entry);
-            if(!guard.validTitle(entry.title) || (narrowed && !narrowed(entry)) || ranked.length>=12 || seen.has(k) || !selected.has(entry.boardId) ||
+            if(!validTitle(entry.title) || (narrowed && !narrowed(entry)) || ranked.length>=12 || seen.has(k) || !selected.has(entry.boardId) ||
             !compact(entry.title).includes(compact(alias.subject)) ||
             (focus && !compact(entry.title).includes(compact(focus))) ||
-            options?.exclude?.has(entryUrl(entry)) || (options?.accepts && !options.accepts(entry,false,false))) continue;
+            options?.exclude?.has(entryUrl(entry)) || !acceptsEntry(entry)) continue;
           const score=rank(entry,terms,years,semester,true);
           if(score<0) continue;
           seen.add(k);
@@ -644,6 +925,17 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     ranked.length = documents.length;
     if (ranked.some(({entry})=>beforeRead.get(keyOf(entry))!==catalog.details[keyOf(entry)])) await save(catalog);
     const bundles = documents.flatMap(doc => doc?.bundle.passages.length ? [doc.bundle] : []);
+    if(trace)trace.acceptedBodies+=bundles.length;
+    if(!recent&&!options?.listCandidates&&!periodOrder){
+      // Only order within an already accepted scope. These scores are
+      // discovery cues, not permission to assert a fact or cross documents.
+      const quality=new Map(bundles.map(b=>[b,profile.coverage(b)]));
+      bundles.sort((a,b)=>{
+        const identity=profile.titleWeight(b.title)-profile.titleWeight(a.title);
+        const detail=(quality.get(b)??0)-(quality.get(a)??0);
+        return Math.abs(identity)>=6?identity:detail||identity;
+      });
+    }
     const recentPosts = recent || options?.listCandidates ? ranked.map(({ entry }, index) => {
       const document = documents[index];
       const url = document?.bundle.url ?? entryUrl(entry);
@@ -668,7 +960,44 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     return { ...answer, scope: boards.map(board => board.name).join(" · ") };
   }
 
-  return { refresh, direct, search, latest, status: async () => summary(await load()) };
+  // Saved evidence projection: no refresh, direct read, network, model or
+  // persistence. It is not consulted by answer or application routing.
+  async function coverage(input:CoverageInput){
+    const stored=await load();
+    return measureCampusCoverage({
+      listings:stored.listings,details:stored.details,registeredBoard:id=>boardById.has(id),
+      canonical:entry=>boardById.has(entry.boardId)&&!entry.linkedNotice?entryUrl(entry):undefined,
+    },input);
+  }
+  // Unused by application routing. Offline experiment on an explicitly
+  // supplied, exact canonical archive URL; never searches the network or
+  // converts a keyword-index row into quoteable evidence.
+  async function storedHistoricalOriginal(url:string, question:string, asOf:string, signal:AbortSignal){
+    signal.throwIfAborted();
+    if(question.length>270||!/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(asOf)||
+      /https?:|@|학번|비밀번호|내\s*(?:계정|성적|신청)|개인\s*정보/.test(question))return;
+    const now=Date.parse(asOf);
+    if(!Number.isFinite(now)||!historicalQuestion(question,now)||revisionTitle.test(question))return;
+    let found:ReturnType<typeof noticeLocation>;
+    try{found=noticeLocation(url);}catch{return;}
+    if(!found||boardUrl(found.board,found.id)!==url)return;
+    const scope=noticeScope(question,question), guard=noticeScopeGuard(question);
+    if(scope.recent||!guard.year||!scope.boards.some(b=>b.id===found.board.id))return;
+    const stored=await load();
+    signal.throwIfAborted();
+    const lists=scope.boards.flatMap(b=>stored.listings.filter(l=>l.boardId===b.id));
+    if(lists.length!==scope.boards.length||new Set(lists.map(l=>l.boardId)).size!==lists.length||
+      !lists.every(l=>completeStoredNoticeListing(l,now,cachedListingFor)&&l.entries.every(e=>e.boardId===l.boardId)))return;
+    const ids=lists.flatMap(l=>l.entries);
+    if(ids.some(e=>revisionTitle.test(e.title)&&guard.validTitle(e.title)))return; // no safe unchanged claim
+    const listed=ids.find(e=>e.boardId===found.board.id&&e.id===found.id);
+    if(!listed||!guard.validTitle(listed.title))return;
+    const body=verifiedStoredNoticeBody({asOf:now,window:freshFor,canonical:url,listed,detail:stored.details[keyOf(listed)],
+      titleOk:guard.validTitle,bundleOk:guard.validBundle});
+    signal.throwIfAborted();
+    return body;
+  }
+  return { refresh, refreshHtmlBodyHints, direct, search, latest, coverage, storedHistoricalOriginal, status: async () => summary(await load()) };
 }
 
 export type CampusCatalog = ReturnType<typeof createCampusCatalog>;

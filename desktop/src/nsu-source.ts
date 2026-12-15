@@ -87,13 +87,14 @@ export function noticeLocation(address: string) {
 }
 
 async function json(host: string, endpoint: string, params: URLSearchParams, signal: AbortSignal, maxBytes = 2_500_000) {
-  const origin = "https://" + host;
-  const response = await fetch(origin + endpoint, {
-    method: "POST", body: params, redirect: "error",
+  const address = "https://" + host + endpoint;
+  const response = await fetch(address, {
+    method: "POST", body: params, redirect: "error", credentials: "omit",
     signal: AbortSignal.any([signal, AbortSignal.timeout(maxBytes > 2_500_000 ? 20000 : 8500)]),
     headers: { Accept: "application/json, text/plain, */*", "User-Agent": "ContextLens/0.1 (public notice reader)" },
   });
-  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > maxBytes) {
+  if (!response.ok || !response.body || (response.url&&response.url!==address) ||
+    Number(response.headers.get("content-length")) > maxBytes) {
     await response.body?.cancel();
     throw new Error("NSU did not return a readable response");
   }
@@ -123,11 +124,16 @@ const menuPageSchema = z.object({
   content: z.object({ type_code: z.literal(5), data: z.object({ html: z.string().min(1) }) }),
 });
 
-export async function readNsuMenu(host: string, id: number, signal: AbortSignal) {
-  if (!/^(?:[a-z\d-]+\.)*nsu\.ac\.kr$/i.test(host) || !Number.isSafeInteger(id) || id < 1) return null;
-  const body = await json(host, "/api/website/getMenu", new URLSearchParams({ id: String(id) }), signal);
+export function verifiedNsuPublicMenu(body:unknown,id:number) {
   const menu = menuPageSchema.safeParse(body);
   return menu.success && menu.data.id === id ? menu.data : null;
+}
+
+export const publicNsuMenuEndpoint="/api/website/getMenu";
+export async function readNsuMenu(host: string, id: number, signal: AbortSignal) {
+  if (!/^(?:[a-z\d-]+\.)*nsu\.ac\.kr$/i.test(host) || !Number.isSafeInteger(id) || id < 1) return null;
+  const body = await json(host, publicNsuMenuEndpoint, new URLSearchParams({ id: String(id) }), signal);
+  return verifiedNsuPublicMenu(body,id);
 }
 
 function fromRow(row: z.infer<typeof listedSchema>): NsuEntry {

@@ -1,4 +1,12 @@
-import { completeSchoolAnswer, coveredEvent, recoverNamedExcerpts } from "./answer-completion.ts";
+import {localEditionAnswer} from "./local-edition-action.ts";
+import type {LocalEditionCapability} from "./local-edition-action.ts";
+import {extractUnifiedProofs} from "./unified-evidence.ts";
+import {planUnified,runUnified} from "./unified-engine.ts";
+import type {UnifiedExtractor} from "./unified-engine.ts";
+import {unifiedPilotEnabled} from "./unified-contract.ts";
+import { verifyPublicationClaims } from "./precise-answer.ts";
+import { identifiableSlots, missingSlots, publicationStatus } from "./notice-slots.ts";
+import { completeSchoolAnswer, coveredEvent, recoverNamedExcerpts, recoverPartialPublication } from "./answer-completion.ts";
 import { createRequestWindow } from "./providers.ts";
 import { readEventFacts, requestedFacts } from "./event-facts.ts";
 import {createRowMemo, multiPart, selectArticleRows, verifiedBody} from "./article-rows.ts";
@@ -22,7 +30,7 @@ import { AppError, ModelUnavailableError, createProviders } from "./providers.ts
 import type { Providers } from "./providers.ts";
 import type { ContextStore } from "./store.ts";
 import { createCampusCatalog } from "./campus-catalog.ts";
-import { isNoticeRequest, privateCampusRecordAnswer, readLatestScopedNotices, runCampusInfo } from "./campus-info.ts";
+import { isNoticeRequest, privateCampusRecordAnswer, readLatestScopedNotices, readStoredCampusGuide, runCampusInfo } from "./campus-info.ts";
 import { createCampusInfoSources, officialCampusUrl } from "./campus-info-sources.ts";
 import { readableCampusHistory } from "./campus-info-history.ts";
 import { readWorkStudyApplication } from "./work-study-application.ts";
@@ -32,7 +40,7 @@ import { readGraduateAdmissions } from "./graduate-admissions.ts";
 type Handler = (...input: unknown[]) => Promise<unknown> | unknown;
 
 export function createActions(store: Omit<ContextStore, "readStore">, directory?: string, providersFor = createProviders,
-  sources?: { catalog: ReturnType<typeof createCampusCatalog>; guides: ReturnType<typeof createCampusInfoSources>; agencyReader?: Pick<Reader,"read"> }) {
+  sources?: { catalog: ReturnType<typeof createCampusCatalog>; guides: ReturnType<typeof createCampusInfoSources>; agencyReader?: Pick<Reader,"read">; unifiedExtractor?: UnifiedExtractor; localEdition?:LocalEditionCapability }) {
   const { addHistory, connection, credentials, history, removeHistory, updateSettings } = store;
   const catalog = sources?.catalog ?? createCampusCatalog(directory, reader);
   const guideIndex = sources?.guides ?? createCampusInfoSources(reader, undefined, directory);
@@ -132,6 +140,18 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const stats: ResearchStats = { stage: "질문을 분석하고 있어요", boards: 0, pages: 0, modelCalls: 0, webCalls: 0, elapsed: 0 };
       const timings={school:0,agency:0,model:0};
       stats.timings=timings;
+      // The normal desktop startup does not inject this capability. An
+      // explicitly admitted developer archive turn never creates the search
+      // or provider clients, and must not fall back to a live question.
+      if(sources?.localEdition){
+        const archive=localEditionAnswer(sources.localEdition,rawInput,new Date().toISOString());
+        if(archive){
+          signal.throwIfAborted();
+          progress=stats;
+          started=Date.now();
+          return save(archive);
+        }
+      }
       const run = investigation(stats, vectorSearch?.(signal,state=>{stats.embedding=state;}));
       progress = stats;
       started = Date.now();
@@ -151,6 +171,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const providers: Providers = {
         async ask(...args) {
           if(degraded)throw new ModelUnavailableError(busy);
+          if(!connection().gemini)throw new ModelUnavailableError("Gemini가 연결되지 않아 공식 원문에서 확인한 내용만 보여드려요.");
           if (Date.now() < geminiRetryAt) throw new ModelUnavailableError("Gemini 사용 한도로 잠시 요청을 쉬고 있어요. 확인할 수 있는 공식 자료를 먼저 보여드려요.");
           const provider = await connected();
           args[2].throwIfAborted();
@@ -189,10 +210,35 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       };
       const images: Passage[] = [];
       const documents = new Map<string,Bundle>();
+      const finalizePublic = (result:HistoryItem["result"], confidential=false) => {
+        if(confidential)return result;
+        const checked=verifyPublicationClaims(input,result,[...documents.values()]);
+        if(checked!==result){
+          // Stats describe the saved answer, not an earlier optimistic draft.
+          const missing=checked.notes.filter(n=>n.startsWith("공식 원문으로 확인하지 못한 항목이 있어요. "))
+            .flatMap(n=>n.slice("공식 원문으로 확인하지 못한 항목이 있어요. ".length).split(" · "));
+          const visible=checked.kind==="campus-info"?checked.sections.length:
+            checked.items.filter(i=>i.status==="supported"||i.status==="partial").length+Number(Boolean(checked.schedule?.start||checked.schedule?.end));
+          const raw=checked.kind==="campus-info"&&checked.sections.some(s=>/^(?:공식\s*)?원문\s*(?:발췌|인용)/.test(s.heading));
+          stats.completion={state:visible&&!missing.length&&!raw?"done":"incomplete",missing:new Set(missing).size,
+            filled:raw?checked.sections.filter(s=>!/원문\s*(?:발췌|인용)/.test(s.heading)).length:visible,
+            searched:stats.completion?.searched??false};
+        }
+        return checked;
+      };
       const finish = async (result: HistoryItem["result"], confidential = false, event = false) => {
         signal.throwIfAborted();
         const keys=connection();
         const collected=[...documents.values()];
+        if(!confidential&&input.kind==="text"&&!input.verify&&!input.attachment&&result.kind==="campus-info"&&
+          (!result.sections.length||result.sections.every(s=>s.heading==="공식 원문 발췌"))){
+          const status=publicationStatus(input.text,result.checkedAt,collected);
+          if(status){
+            timings.school=Date.now()-started;
+            stats.completion={state:"incomplete",missing:0,filled:status.sections.length,searched:false};
+            return save(finalizePublic(status),false,turn);
+          }
+        }
         if(!confidential)recoverNamedExcerpts(input,result,collected);
         if (!confidential && keys.gemini && !degraded && Date.now()>=geminiRetryAt) {
           if(event && coveredEvent(input.text,result,collected)){
@@ -211,7 +257,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
         }
         signal.throwIfAborted();
         timings.agency=Date.now()-schoolDone;
-        return save(result, confidential, turn);
+        return save(finalizePublic(result,confidential), confidential, turn);
       };
       const pages = new Set<string>();
       function track<T extends { bundles: Bundle[] }>(found: T) {
@@ -244,6 +290,26 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       };
       const privateRecord = privateCampusRecordAnswer(input);
       if (privateRecord) return save(privateRecord);
+      // Pilot eligibility is resolved before any guidance or publication IO.
+      // Once admitted it returns its own proof-bounded result or abstention;
+      // no legacy finalizer, second lookups or provider calls can rewrite it.
+      const pilot=unifiedPilotEnabled()?planUnified(input,new Date().toISOString()):undefined;
+      if(pilot){
+        stats.stage="공식 원문에서 요청한 항목과 근거를 대조하고 있어요";
+        const outcome=await runUnified(pilot,campus,sources?.unifiedExtractor??extractUnifiedProofs,signal);
+        signal.throwIfAborted();
+        stats.unified=outcome.trace;
+        stats.completion={state:outcome.trace.missing?"incomplete":"verified",missing:outcome.trace.missing,
+          filled:outcome.trace.citedSlots,searched:outcome.trace.retried};
+        timings.school=Date.now()-started;
+        return save(outcome.result,false,turn);
+      }
+      const storedGuide=await readStoredCampusGuide(guides,input,signal);
+      if(storedGuide){
+        signal.throwIfAborted();
+        timings.school=Date.now()-started;
+        return save(finalizePublic(storedGuide),false,turn);
+      }
       stats.stage = "질문에 맞는 공식 자료를 찾고 있어요";
       const graduate = await readGraduateAdmissions(input, publicHtml, reader, signal);
       if (graduate) return finish(graduate);
@@ -264,7 +330,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
           if(connection().gemini&&!degraded&&Date.now()>=geminiRetryAt){
             try {
               const answer=await selectArticleRows(input.text,now,article,providers,signal,
-                {memo:rowMemo,run,model:connection().model});
+                {memo:rowMemo,run,model:connection().model,recoverMissing:true});
               if(answer){selected=answer;return answer;}
               // An explicit abstention is different from an unavailable service.
               return;
@@ -273,18 +339,26 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
               if(!(error instanceof ModelUnavailableError || error instanceof z.ZodError))throw error;
             }
           }
-          const local=await selectArticleRows(input.text,now,article,undefined,signal);
+          const local=await selectArticleRows(input.text,now,article,undefined,signal,{allowPartialLocal:true});
           selected=local;
           excerpt=!!local;
           return local;
         }:undefined,verifyBody);
-        if(facts && facts===selected){
+        const directLocal=facts?.notes.some(n=>n.includes("직접 발췌"))??false;
+        if(facts && (facts===selected||directLocal)){
+          excerpt=excerpt||directLocal;
+          const searched=excerpt&&await recoverPartialPublication({input,result:facts,documents:[...documents.values()],
+            catalog:campus,run,signal,remainingMs:130_000-(Date.now()-started)});
+          signal.throwIfAborted();
           if(stats.filesSkipped)facts.notes.push("게시글 본문에서만 확인했어요. 첨부파일은 열지 않았어요.");
-          stats.completion={state:excerpt?"incomplete":"verified",missing:0,filled:facts.sections.length,searched:false,
+          const unknown=missingSlots(facts);
+          const filled=directLocal?identifiableSlots(input.text).filter(slot=>facts.sections.some(s=>slot.test(s.text))).length:facts.sections.length;
+          const incomplete=excerpt||facts.notes.some(note=>note.startsWith("누락 후보를 원문에서 보완했어요."));
+          stats.completion={state:incomplete?"incomplete":"verified",missing:unknown.length,filled,searched,
             ...(excerpt?{recovered:facts.sections.length}:{})};
           if(excerpt&&degraded)facts.notes.unshift(busy);
           timings.school=Date.now()-started;
-          return save(facts,false,turn);
+          return save(finalizePublic(facts),false,turn);
         }
         if (facts) return finish(facts,false,true);
       }
@@ -311,7 +385,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
         if (stats.completion?.state === "verified") {
           signal.throwIfAborted();
           timings.school = Date.now() - started;
-          return save(info, false, turn);
+          return save(finalizePublic(info), false, turn);
         }
         return finish(info);
       }

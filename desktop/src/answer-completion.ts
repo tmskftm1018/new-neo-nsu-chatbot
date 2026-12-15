@@ -10,7 +10,8 @@ import {noticeScopeGuard,sameNamedInstitution} from "./notice-scope.ts";
 import {campusPostingTime} from "./campus-dates.ts";
 import {academicTerm} from "./academic-notices.ts";
 import {planQuestion} from "./question-plan.ts";
-import {extractEventFacts,requestedFacts} from "./event-facts.ts";
+import {clockKey, missingSlots, singlePublication} from "./notice-slots.ts";
+import {eventSearch,extractEventFacts,requestedFacts} from "./event-facts.ts";
 import {sourceFields,sourceLines} from "./source-fields.ts";
 
 type Answer = HistoryItem["result"];
@@ -384,4 +385,48 @@ export async function completeSchoolAnswer(c:Context){
       if(labels.length)result.notes.push(unconfirmed+labels.join(" · "));
     }
   }
+}
+
+// One extra scoped search for a partial local answer. The second publication
+// must independently reproduce every earlier citation and improve coverage.
+// No model call, cross-link stitching or fallback to a looser programme name.
+export async function recoverPartialPublication(c:Pick<Context,"input"|"result"|"documents"|"catalog"|"run"|"signal"|"remainingMs">){
+  const {result,input,signal,run}=c;
+  if(result.kind!=="campus-info"||input.kind!=="text"||input.attachment||input.verify||result.sources.length!==1||
+    result.followUp||personal.test(input.text)||c.remainingMs<6000||!result.sections.length)return false;
+  const missing=missingSlots(result);
+  if(!missing.length||result.notes.some(n=>/충돌|서로 일치하지|정정|변경/.test(n)))return false;
+  const origin=c.documents.find(b=>b.url===result.sources[0].url&&b.title===result.title);
+  const q=input.text,now=result.checkedAt;
+  const target=eventSearch(q,now,true);
+  if(!origin||!target||!permitted(origin,q,now)||!target.guard.year)return false;
+  const anchors=target.tokens.filter(t=>t.length>=3&&key(origin.title).includes(t)&&
+    !/학년도|프로그램|장학생|장학금|서류|신청|모집|세미나|대학생|교내|대학원|공모전|대회|교육과정|강의실|온라인|마일리지/.test(t));
+  if(!anchors.length)return false;
+  const title=(s:string)=>key(s.replace(/^\[[^\]]{1,22}\]\s*/,"")).replace(/(?:참가자|참여자|신청|모집|공고|안내)+$/,"");
+  const accepts=({title:name,posted}:{title:string;posted:string})=>target.score(name,posted)>0&&
+    anchors.every(t=>key(name).includes(t))&&(title(origin.title)===title(name)||conflict.test(name));
+  if(!run.reserve("공지",missing))return false;
+  const seen=new Set(c.documents.map(d=>d.url));
+  const budget=AbortSignal.any([signal,AbortSignal.timeout(Math.min(12000,Math.floor(c.remainingMs-3000)))]);
+  try{
+    const keyword=anchors[0];
+    const more=await c.catalog.search(target.guard.year+" "+keyword,budget,q,{
+      keyword,exclude:seen,accepts,discoverTitles:accepts,listCandidates:true,methodOnly:true
+    });
+    budget.throwIfAborted();
+    if(more.more||more.recentPosts?.some(p=>!p.bodyRead||conflict.test(p.title)))return true;
+    const additional=more.bundles.filter(b=>!seen.has(b.url)&&accepts({title:b.title,posted:b.passages.find(p=>p.postedAt)?.postedAt??""}));
+    if(!additional.length||additional.length>4||additional.some(b=>!permitted(b,q,now)))return true;
+    const best=singlePublication(q,now,[origin,...additional]);
+    if(best&&missingSlots(best).length<missing.length&&result.sections.every(s=>best.sections.some(r=>clockKey(r.text)===clockKey(s.text)))){
+      result.title=best.title;
+      result.sections=best.sections;
+      result.sources=best.sources;
+      result.notes=[...result.notes.filter(n=>!n.startsWith(unconfirmed)),...best.notes.filter(n=>n.startsWith(unconfirmed))];
+    }
+  }catch{
+    signal.throwIfAborted(); // bounded retry failure must not erase a verified row
+  }
+  return true;
 }
