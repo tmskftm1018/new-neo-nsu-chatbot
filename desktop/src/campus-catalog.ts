@@ -33,6 +33,7 @@ type Catalog = { keywords?: Record<string,{modified:string; text:string; ocr?:st
 export type RecentPost = { title: string; url: string; posted: string; bodyRead: boolean; bundle?: Bundle };
 type CampusAnswer = { more?:boolean; bundles: Bundle[]; note?: string; recentPosts?: RecentPost[] };
 type SearchOptions = {
+  acceptsBody?:Reader["acceptsBody"];
   preferNamed?:boolean;
   boardIds?: readonly number[];
   // Extend to a small number of exact, indexed title matches only. Never
@@ -265,7 +266,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     await rename(path + ".tmp", path);
   }
 
-  async function readOne(catalog: Catalog, board: Board, id: number, signal: AbortSignal, entry?: NsuEntry, live?: NsuEntry, run?:Investigation, methodOnly=false) {
+  async function readOne(catalog: Catalog, board: Board, id: number, signal: AbortSignal, entry?: NsuEntry, live?: NsuEntry, run?:Investigation, methodOnly=false, acceptsBody?:Reader["acceptsBody"]) {
     const key = keyOf({ boardId: board.id, id });
     const prior = catalog.details[key];
     if (entry && prior?.document && (!prior.textOnlyScans || methodOnly) && prior.document.entry.title===entry.title && prior.document.entry.posted===entry.posted &&
@@ -290,7 +291,13 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
           return file;
         },
       } : reader;
-      const document = await api.read(board, id, selectedReader, signal, entry);
+      const document = await api.read(board, id, acceptsBody?{...selectedReader,acceptsBody}:selectedReader, signal, entry);
+      // A body-only result must never displace a previously cached complete
+      // document or satisfy a future request for a PDF, image or HWP.
+      if(document.bodyOnly){
+        if(run)run.stats.filesSkipped=(run.stats.filesSkipped??0)+document.attachments;
+        return document;
+      }
       if(run && textOnlyScans) run.stats.pdfTextOnly=(run.stats.pdfTextOnly??0)+textOnlyScans;
       if (catalog.keywords) delete catalog.keywords[key];
       catalog.details[key] = { fetchedAt, modified: document.entry.modified, document, textOnlyScans: textOnlyScans || undefined };
@@ -537,6 +544,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       (recent ? 0 : b.titleMatch - a.titleMatch) ||
       newest(a.entry, b.entry) || b.score - a.score).slice(0, recent ? 4 : 12);
     const documents: (NsuDocument | undefined)[] = [];
+    const beforeRead=new Map(Object.entries(catalog.details));
     let readable = 0;
     const precise=prefer ? ranked.filter(r=>named(r.entry)).length : 0;
     let probing=precise>0 && precise<4;
@@ -549,7 +557,8 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       signal.throwIfAborted();
       const batch = ranked.slice(documents.length,documents.length+wanted-readable);
       const results = await parallel(batch, 2, async ({entry}) => {
-        const doc = await readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry, matches.get(keyOf(entry)), run, options?.methodOnly);
+        const doc = await readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry, matches.get(keyOf(entry)), run, options?.methodOnly,
+          ranked.length===1 && !entry.linkedNotice ? options?.acceptsBody : undefined);
           if (!doc || (narrowed && !narrowed(doc.entry))) return;
           if(!guard.validBundle(doc.bundle)){
             // A positive opposite half-year in the body is a scope mismatch.
@@ -632,7 +641,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     // Keep the unread newer titles for the correction/extension resolver.
     const more = ranked.length > documents.length;
     ranked.length = documents.length;
-    if (ranked.length) await save(catalog);
+    if (ranked.some(({entry})=>beforeRead.get(keyOf(entry))!==catalog.details[keyOf(entry)])) await save(catalog);
     const bundles = documents.flatMap(doc => doc?.bundle.passages.length ? [doc.bundle] : []);
     const recentPosts = recent || options?.listCandidates ? ranked.map(({ entry }, index) => {
       const document = documents[index];

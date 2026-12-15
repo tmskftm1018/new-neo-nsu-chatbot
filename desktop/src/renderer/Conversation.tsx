@@ -163,6 +163,7 @@ export function AnswerTools({
           </p>}
           {stats.timings && <p>학교 답변 준비 {(stats.timings.school/1000).toFixed(1)}초 · 추가 조사 {(stats.timings.agency/1000).toFixed(1)}초
             <br/>전체 시간 중 AI 응답 대기 {(stats.timings.model/1000).toFixed(1)}초{stats.reused ? " · 저장된 공지 재사용 "+stats.reused+"회" : ""}</p>}
+          {!!stats.filesSkipped && <p>게시글 본문에서 필요한 항목을 확인해 첨부파일 {stats.filesSkipped}개는 열지 않았어요.</p>}
           {stats.pdfTextOnly && <p>PDF {stats.pdfTextOnly}건에서 텍스트를 검색했어요. 이미지 속 날짜와 자격은 관련 질문을 받을 때 분석해요.</p>}
           {stats.recentRequests!==undefined && <p>마지막 호출 판단 시점 기준 · 이 앱의 최근 60초 요청 {stats.recentRequests}/15회</p>}
           {stats.modelNotice && <p>{stats.modelNotice}</p>}

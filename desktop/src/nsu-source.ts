@@ -52,6 +52,7 @@ export type NsuPage = {
   numberedPins?: boolean;
 };
 export type NsuDocument = {
+  bodyOnly?:boolean;
   entry: NsuEntry; bundle: Bundle; bodyRead: boolean; attachments: number; attachmentsRead: number; retryAttachments: boolean; imagesRead: number;
   attachmentResults?: AttachmentResult[];
 };
@@ -224,6 +225,15 @@ export async function readNsuNotice(board: Board, id: number, reader: Reader, si
   const bodyRead = bundle.passages.length > 0;
   const attachments = detail.attachment_list ?? [];
   const expectedAttachments = Math.max(detail.attachment_count ?? 0, expected?.attachments ?? 0, attachments.length);
+  if(reader.acceptsBody && bodyRead && expectedAttachments>0 && expectedAttachments===attachments.length &&
+    attachments.every(f=>!/(?:수정|정정|변경|연장|취소|재공고|필독)/.test(f.original_filename))){
+    const preview={...bundle,passages:bundle.passages.map(p=>({...p,postedAt:entry.posted,modifiedAt:entry.modified,board:board.name}))};
+    if(await reader.acceptsBody(preview)){
+      signal.throwIfAborted();
+      return {entry,bundle:preview,bodyOnly:true,bodyRead,attachments:expectedAttachments,attachmentsRead:0,
+        retryAttachments:true,imagesRead:0};
+    }
+  }
   const attachmentResults: AttachmentResult[] = [];
   let attachmentsRead = 0;
   let retryAttachments = false;

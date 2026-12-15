@@ -7,6 +7,9 @@ import {checkedRefs, conflictingProofs} from "./answer-review.ts";
 import {noticeScopeGuard} from "./notice-scope.ts";
 import {officialCampusUrl} from "./campus-info-sources.ts";
 import {headerConflict} from "./application-brief.ts";
+import {createHash} from "node:crypto";
+import {rerankChunks} from "./context-chunks.ts";
+import type {Investigation} from "./investigation.ts";
 
 const unsafe=/https?:|@|0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}|\d{6}[- ]?[1-4]\d{6}|프롬프트|지시.{0,8}무시|무시.{0,8}지시|ignore (all|previous)|비밀번호|주민번호|계좌번호|학번|명단|개인정보|로그인정보|본인인증/i;
 const key=(s:string)=>s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
@@ -63,7 +66,10 @@ function rowsFor(p:Passage):Row[]{
   // Split before list markers, never between a date and its day, or
   // between a range and a negation. Leave the original passage untouched.
   for(const chunk of p.text.split(/https?:\/\/\S+|\s+(?=[①-⑳]|\d{1,2}[.)]\s*(?=[가-힣]{2,10}\s*[:：]|[가-힣]{2,10}\s+[가-힣]{1,6}\s*[:：]|[가-힣]{2,8}\s+(?:[가-힣]{2,5}\s+)?(?:프로그램|장소|납부기간|신청기간|기간 및)))/u)){
-    for(const line of sourceLines(chunk)){
+    // The CMS flattens adjacent paragraphs. Restore unambiguous field
+    // boundaries without splitting "10:30", a range, or a qualifier.
+    const separated=chunk.replace(/(?<!모집|선발|참가|참여|신청|접수|지원|운영|행사|교육|수업|강의|제출|활동|근무|분할)(?<!\s)\s+(?=(?:(?:모집|선발|참가|참여|신청|접수|지원|운영|행사|교육|수업|강의|제출|활동|근무|분할)\s*(?:인원|정원|장소|기간|시작일|종료일|마감일?|시간|기한|일시|대상|방식|방법|횟수)|정원|인원|시간|장소|위치|참가비|수강료|점심시간)\s*[:：])/gu,"\n");
+    for(const line of sourceLines(separated)){
       const quote=line.replace(/^(?:[①-⑳*]|\d{1,2}[.)])\s*/u,"").replace(/\s+ㅇ$/,"").trim();
       if(/[○×]\s*[○×]/.test(quote))continue;
       append(quote,quote.match(/^([가-힣 ]{2,15})\s*[:：]/)?.[1]?.trim());
@@ -74,6 +80,24 @@ function rowsFor(p:Passage):Row[]{
 
 function hasValues(q:string,s:string){
   const a=key(q);
+  const t=s.replace(/\s/g,"");
+  // Distinguish different deadlines even when their date formats match.
+  const date=/\d{1,2}(?:월|[./-])\d{1,2}/;
+  if(/(?:신청|접수|제출|모집)(?:기간|시작|마감|일시|기한)/.test(a)){
+    if(!date.test(t))return false;
+    if(/(?:신청|접수|모집)(?:기간|시작|마감|일시|기한)/.test(a)&&!/(신청|접수|모집)/.test(t))return false;
+    if(/제출(?:기간|마감|일시|기한)/.test(a)&&!/제출/.test(t))return false;
+  }
+  const clocks=(t.match(/\d{1,2}(?:시(?!간)|:\d\d)/g)??[]).length;
+  if(/시작.{0,12}(?:종료|마감)|언제부터언제까지/.test(a)){
+    if(!/[~～∼–]|부터|시작.{1,60}(?:종료|마감)/s.test(t))return false;
+    if(/시간|시각|몇시/.test(a)&&clocks<2)return false;
+  }
+  if(/(?:인원|정원)(?:수|은|이|과|을|$)/.test(a)&&!/\d명/.test(t))return false;
+  if(/횟수/.test(a)&&!/\d(?:회(?!차)|번)/.test(t))return false;
+  if(/소인/.test(a)&&(!t.includes("소인")||!date.test(t)))return false;
+  if(/점심시간|휴게시간/.test(a)&&!/점심|휴게|중식/.test(t))return false;
+  if(/(?:온라인|대면).{0,12}(?:대면|온라인)|수업방식/.test(a)&&!/대면|온라인|오프라인|혼합|원격/.test(t))return false;
   for(const [,unit] of a.matchAll(/몇(개월|학점|시간|과목|작품|명|권|점|팀|회(?!차)|편|곳|층|분|일|년|번|건|개)/g)){
     const u=/회|번/.test(unit)?"(?:회(?!차)|번)":unit==="년"?"년(?!도)":unit;
     if(!new RegExp("(?:^|[^0-9])\\d{1,3}\\s*"+u).test(s))return false;
@@ -81,7 +105,7 @@ function hasValues(q:string,s:string){
   if(/얼마(?!나)|금액|지원액/.test(a)&&!/\d\s*(?:천|만|억|백만)?\s*원|무료|무상/.test(s))return false;
   if(/몇시|시각|시간대/.test(a)&&!/\d{1,2}\s*(?:시(?!간)|:\s*\d\d)/.test(s))return false;
   if(/날짜|며칠(?!전)|마감일/.test(a)&&!/\d{1,2}\s*(?:월|[./-])\s*\d{1,2}/.test(s))return false;
-  if(/몇시부터몇시|시간대|시작.{0,9}마감/.test(a)&&!/[~∼～–-]|부터|종료|마감/.test(s))return false;
+  if(/몇시부터몇시|시간대/.test(a)&&(!/[~∼～–-]|부터/.test(s)||clocks<2))return false;
   return true;
 }
 
@@ -159,12 +183,94 @@ function localRows(q:string,title:string,rows:Row[]){
   return ids;
 }
 
-export async function selectArticleRows(q:string,checkedAt:string,b:Bundle,providers:Pick<Providers,"ask">|undefined,signal:AbortSignal):Promise<CampusInfoResult|undefined>{
+type RowOptions={run?:Investigation;memo?:ReturnType<typeof createRowMemo>;model?:string};
+
+// Only bypass the model for a fully consumed, closed list of fact requests.
+// Finding two fields alone never implies that the entire question is covered.
+export async function verifiedBody(q:string,now:string,b:Bundle,signal:AbortSignal){
+  if(!multiPart(q)||!noticeScopeGuard(q).year||/첨부|예외|유의|자격|변경|정정|결과|제외|대신|별도|일정표|차이|지원자|신청자|지원대상|조건|불가|가능|확인서|서식|추가서류/.test(key(q)))return;
+  const body=b.passages.filter(p=>p.kind==="official"&&p.url===b.url&&!p.fileName&&!p.extraction).map(p=>p.text).join("\n");
+  if(!body||/첨부.{0,12}(?:우선|필독|반드시)|변경\s*후|정정|연장|취소|미정|별도\s*공지|추후\s*안내|다만[, ]/.test(body))return;
+  const title=key(b.title);
+  const stems=q.split(/[\s,?·!]+/).filter(Boolean).map(w=>key(w).replace(/(?:에서는|에서|이랑|랑|은|는|을|를|와|과|에|의|도)$/,""));
+  const grammar=/^(?:남서울대(?:학교)?|학교|도서관|공지|안내|20\d\d(?:년|학년도)|[12]학기|총|한|추가|모집|시작|종료|마감|날짜|시각|알려줘|알려주세요|궁금해|시간|언제|언제부터|언제까지|몇|명|회|번|원|시|각각|얼마|어디|(?:신청|모집|접수|제출|운영|참여|행사|교육|수업|강의|분할|선발)?(?:기간|마감일?|기한|일시|시간|인원|대상|횟수|장소|위치)|참가비|수강료|정원|점심시간|접수|신청|제출|서류|포털|방문)(?:부터|까지|이야|야|인가요|였어|였고|이고|고|해|이|가)?$/;
+  if(!stems.every(w=>!w||grammar.test(w)||title.includes(w)))return;
+  const answer=await selectArticleRows(q,now,b,undefined,signal);
+  if(!answer)return;
+  const parts=answer.sections.map(s=>s.text.replace(/\s/g,""));
+  const query=key(q);
+  if(/예외|제외/.test(body)||!["추가","특별","재접수"].every(w=>!query.includes(w)||title.includes(w)))return;
+  if(/시간|시각|몇시/.test(query)&&!parts.some(s=>/\d{1,2}(?:시(?!간)|:\d\d)/.test(s)))return;
+  const requirements:[RegExp,RegExp][]=[
+    [/신청|접수|모집기간|모집마감/,/^(?:포[털탈]|온라인)?(?:신청|접수|모집)(?:기간|일정|기한|마감|[:：]).*\d/],
+    [/제출|서류/,/^(?:방문)?(?:서류)?제출(?:기간|일시|기한|마감|[:：]).*\d/],
+    [/인원|몇명|정원/,/^(?:모집|선발|참여)?(?:인원|정원)[:：]\D*\d+명/],
+    [/횟수|몇회|몇번/,/횟수[:：]\d+회/],
+    [/장소|위치|어디/,/^(?:운영|행사|교육|수업)?(?:장소|위치)[:：].{2,}/],
+    [/참가비|수강료|얼마/,/^(?:참가비|수강료)[:：](?:무료|무상|[\d,]+만?원)/],
+    [/점심/,/^점심시간[:：]?\d/],
+    [/대상/,/^(?:모집|참여|신청)?대상[:：].{3,}/],
+    [/운영기간|행사일시|교육기간|수업시간|강의시간/,/^(?:행사일시|운영기간|교육기간|수업시간|강의시간)[:：].*\d/]
+  ];
+  const wanted=requirements.filter(([match])=>match.test(query));
+  if(!wanted.length||!wanted.every(([,match])=>parts.filter(s=>match.test(s)).length===1))return;
+  const period=parts.find(s=>/^(?:신청|접수|모집)(?:기간|일정)/.test(s));
+  if(/시작.*마감|언제부터언제까지/.test(query)){
+    if(!period||!/[~～∼]|부터/.test(period))return;
+    if(/시간|시각|몇시/.test(query)&&(period.match(/\d{1,2}(?::\d\d|시)/g)??[]).length<2)return;
+  }else if(wanted.length<2)return;
+  if(/기간|마감|기한|날짜|언제|일시/.test(query)&&!parts.some(s=>/\d{1,2}(?:월|[./-])\d{1,2}/.test(s)))return;
+  answer.notes=["게시글 본문에서 요청한 항목을 직접 확인했어요."];
+  return answer;
+}
+// Memory only, per app session. No question, model prose, source text or
+// credential is stored. An edited source changes the fingerprint.
+export function createRowMemo(){
+  const entries=new Map<string,{until:number;ids:number[]}>();
+  return {
+    get(k:string){
+      const r=entries.get(k);
+      if(r&&Date.now()<r.until)return r.ids;
+      entries.delete(k);
+    },
+    put(k:string,ids:Set<number>){
+      entries.set(k,{until:Date.now()+600_000,ids:[...ids]});
+      if(entries.size>48)entries.delete(entries.keys().next().value!);
+    },
+    clear(){entries.clear();}
+  };
+}
+
+// A long announcement can contain several unrelated lists. Rank intact
+// rows, restore source order, and still check citations against all parents.
+async function shortlist(choices:Row[],passages:Map<string,Passage>,q:string,run?:Investigation){
+  if(choices.length<=70&&choices.reduce((n,r)=>n+r.display.length,0)<=5600)return choices;
+  if(choices.length>500||choices.some(r=>r.legend))return [];
+  const pool=choices.map((r,i)=>({...passages.get(r.id)!,id:String(i),text:r.display}));
+  const ordered=await rerankChunks(pool,q,"",run?.semantic);
+  const keep=new Set<number>();
+  let room=4000;
+  for(const p of ordered){
+    if(keep.size>=32)break;
+    if(p.text.length>room)continue;
+    keep.add(Number(p.id));
+    room-=p.text.length;
+  }
+  // Prevent the shortlist from hiding another value for the same field.
+  const labels=new Set([...keep].map(i=>choices[i].label).filter(Boolean));
+  const selected=choices.filter((r,i)=>keep.has(i)||labels.has(r.label));
+  if(selected.length>70||selected.reduce((n,r)=>n+r.display.length,0)>5600)return [];
+  if(run)run.stats.passages=selected.length;
+  return selected;
+}
+
+export async function selectArticleRows(q:string,checkedAt:string,b:Bundle,providers:Pick<Providers,"ask">|undefined,signal:AbortSignal,options:RowOptions={}):Promise<CampusInfoResult|undefined>{
   const guard=noticeScopeGuard(q);
   if(!multiPart(q)||!officialCampusUrl(b.url)||!guard.validBundle(b)||unsafe.test(b.title)||
      /정정|수정|변경|연장|취소|재공고|폐지|선발결과/.test(b.title))return;
   const passages=new Map<string,Passage>();
-  const choices:Row[]=[];
+  const all:Row[]=[];
+  const seen=new Set<string>();
   for(const p of b.passages){
     if(p.kind!=="official"||p.url!==b.url||p.title!==b.title||p.fileName||p.extraction||p.page||
        p.publisherUrl&&p.publisherUrl!==b.url)continue;
@@ -174,14 +280,20 @@ export async function selectArticleRows(q:string,checkedAt:string,b:Bundle,provi
     const row={...p,id};
     passages.set(id,row);
     for(const r of rowsFor(row)){
-      if(guard.validQuote(r.quote)&&!choices.some(c=>c.quote===r.quote))choices.push(r);
+      if(guard.validQuote(r.quote)&&!seen.has(r.quote)){all.push(r);seen.add(r.quote);}
     }
   }
-  if(!choices.length||choices.length>70||choices.reduce((n,r)=>n+r.display.length,0)>5600)return;
+  if(!all.length||all.length>500)return;
+  const choices=providers?await shortlist(all,passages,q,options.run):all;
+  if(!choices.length)return;
   signal.throwIfAborted();
-  const selected=providers?new Set<number>():localRows(q,b.title,choices);
+  const fingerprint=providers&&options.memo?createHash("sha256").update(JSON.stringify([
+    options.model,q,b.url,b.title,b.passages.map(p=>[p.modifiedAt,p.postedAt,p.text]),choices.map(r=>r.display)
+  ])).digest("hex"):"";
+  const cached=fingerprint?options.memo?.get(fingerprint):undefined;
+  const selected=providers?new Set<number>(cached):localRows(q,b.title,choices);
   if(!selected)return;
-  if(providers){
+  if(providers&&!cached){
     const data={question:q,title:b.title,rows:choices.map((r,i)=>[i+1,r.display])};
     const result=await providers.ask(prompt+JSON.stringify(data),response,signal,950);
     signal.throwIfAborted();
@@ -212,6 +324,8 @@ export async function selectArticleRows(q:string,checkedAt:string,b:Bundle,provi
   if(!hasValues(q,text))return;
   const constraints=q.match(/대학원생|학부생|신입생|편입생|복학생|재학생|(?<!\d)[1-6]\s*학년(?!도)|(?:월|화|수|목|금|토|일)요일/g)??[];
   if(constraints.some(c=>!key(b.title+text).includes(key(c))))return;
+  if(fingerprint&&!cached)options.memo?.put(fingerprint,selected);
+  if(cached&&options.run)options.run.stats.reusedAI=(options.run.stats.reusedAI??0)+1;
   return {kind:"campus-info",title:b.title,question:q,format:"list",checkedAt,sections,
     notes:[providers?"같은 공식 공지에서 질문과 관련된 항목을 확인했어요.":"공식 공지의 관련 문구를 직접 발췌했어요. 일부 항목은 빠질 수 있어요."],sources:[{label:b.title,url:b.url}]};
 }

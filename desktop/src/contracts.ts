@@ -61,6 +61,7 @@ export type CampusInfoResult = {
   followUp?: string; notes: string[]; scopeLabel?: string;
 };
 export type ResearchStats = {
+  filesSkipped?:number;
   reusedLists?:number;
   recentRequests?:number;
   modelNotice?:string;

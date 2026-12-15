@@ -1,7 +1,7 @@
 import { completeSchoolAnswer, coveredEvent, recoverNamedExcerpts } from "./answer-completion.ts";
 import { createRequestWindow } from "./providers.ts";
 import { readEventFacts, requestedFacts } from "./event-facts.ts";
-import {multiPart, selectArticleRows} from "./article-rows.ts";
+import {createRowMemo, multiPart, selectArticleRows, verifiedBody} from "./article-rows.ts";
 import { readNoticeDetails } from "./notice-details.ts";
 import { createAgencyMemo } from "./agency-memo.ts";
 import { supplementFromAgency } from "./agency-research.ts";
@@ -43,6 +43,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
   let progress: ResearchStats | null = null;
   let started = 0;
   const agencyMemo=createAgencyMemo();
+  const rowMemo=createRowMemo();
   let geminiRetryAt = 0;
   let unavailableUntil = 0;
   const reserveGemini=createRequestWindow();
@@ -107,6 +108,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const settings = settingsSchema.parse(input);
       const response = await updateSettings(settings);
       agencyMemo.clear();
+      rowMemo.clear();
       if (settings.gemini !== undefined || settings.model) geminiRetryAt = unavailableUntil = 0;
       return response;
     });
@@ -115,7 +117,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       for (const { result } of items) allowLinks(result);
       return items;
     });
-    handle("remove", async id => { await removeHistory(z.string().uuid().parse(id)); agencyMemo.clear(); return null; });
+    handle("remove", async id => { await removeHistory(z.string().uuid().parse(id)); agencyMemo.clear(); rowMemo.clear(); return null; });
     handle("campus-status", () => catalog.status());
     handle("refresh-campus", raw => {
       const task = z.enum(["bodies", "images"]).optional().parse(raw);
@@ -249,13 +251,21 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const compound = input.kind==="text" && (choose || requestedFacts(input.text).length>1);
       if (compound) {
         const now=new Date().toISOString();
-        let selected=false,excerpt=false;
+        let selected:Awaited<ReturnType<typeof verifiedBody>>,excerpt=false;
+        const verifyBody=async (article:Bundle)=>{
+          const body=await verifiedBody(input.text,now,article,signal);
+          if(body)selected=body;
+          return body;
+        };
         const facts = await readEventFacts(campus,input,signal,now,choose ? async (article,prior)=>{
+          const body=await verifyBody(article);
+          if(body)return body;
           if(prior && coveredEvent(input.text,prior,[article]))return;
           if(connection().gemini&&!degraded&&Date.now()>=geminiRetryAt){
             try {
-              const answer=await selectArticleRows(input.text,now,article,providers,signal);
-              if(answer){selected=true;return answer;}
+              const answer=await selectArticleRows(input.text,now,article,providers,signal,
+                {memo:rowMemo,run,model:connection().model});
+              if(answer){selected=answer;return answer;}
               // An explicit abstention is different from an unavailable service.
               return;
             }catch(error){
@@ -264,10 +274,12 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
             }
           }
           const local=await selectArticleRows(input.text,now,article,undefined,signal);
-          selected=excerpt=!!local;
+          selected=local;
+          excerpt=!!local;
           return local;
-        }:undefined);
-        if(facts && selected){
+        }:undefined,verifyBody);
+        if(facts && facts===selected){
+          if(stats.filesSkipped)facts.notes.push("게시글 본문에서만 확인했어요. 첨부파일은 열지 않았어요.");
           stats.completion={state:excerpt?"incomplete":"verified",missing:0,filled:facts.sections.length,searched:false,
             ...(excerpt?{recovered:facts.sections.length}:{})};
           if(excerpt&&degraded)facts.notes.unshift(busy);

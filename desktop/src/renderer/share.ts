@@ -52,7 +52,7 @@ export function shareText(item: HistoryItem) {
   );
   if (result.kind === "campus-info" && !sources.size)
     for (const link of result.sources) sources.add(link.label + " · " + link.url);
-  lines.push(...result.notes.filter((n) => /샘플|못했|없어|사용자 제공|보류|공식 원문으로 확인하지 못한 항목|직접 발췌|일시적으로 응답하지/.test(n)).map(noteCopy));
+  lines.push(...result.notes.filter((n) => /샘플|못했|없어|사용자 제공|보류|공식 원문으로 확인하지 못한 항목|직접 발췌|일시적으로 응답하지|첨부파일은 열지/.test(n)).map(noteCopy));
   if (sources.size) lines.push("", "공식 자료", ...sources);
   return lines.join("\n");
 }

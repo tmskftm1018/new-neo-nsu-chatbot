@@ -212,6 +212,15 @@ export async function readHtmlNotice(board: HtmlBoard, id: number, reader: Reade
   let attachmentsRead = 0;
   let retryAttachments = false;
   const attachmentResults: AttachmentResult[] = [];
+  if(reader.acceptsBody && bodyRead && fileLinks.size>0 && (expected?.attachments??0)<=fileLinks.size &&
+     [...fileLinks.values()].every(name=>!/(?:수정|정정|변경|연장|취소|재공고|필독)/.test(name))){
+    const preview={...bundle,passages:bundle.passages.map(p=>({...p,postedAt:posted,modifiedAt:posted,board:board.name}))};
+    if(await reader.acceptsBody(preview)){
+      signal.throwIfAborted();
+      return {entry,bundle:preview,bodyOnly:true,bodyRead,attachments:fileLinks.size,attachmentsRead:0,
+        retryAttachments:true,imagesRead};
+    }
+  }
   for (const [index, [link, fileName]] of [...fileLinks].entries()) {
     const pdf = /\.pdf$/i.test(fileName);
     const structured = isStructuredFile(fileName);

@@ -56,6 +56,9 @@ export type Bundle = {
   admissionPdfUrl?: string; pdfFieldScanSkipped?: boolean; pdfPageCount?: number; pdfScannedPages?: number; pdfReadIssue?: "limit" | "decode-failed"; hangulReadIssue?: HangulIssue;
 };
 export type Reader = {
+  // A short-lived callback for a single unambiguous public notice. Never
+  // install it on the shared reader or on attachment-specific searches.
+  acceptsBody?: (bundle:Bundle)=>Promise<boolean>;
   read(url: string, title: string, signal: AbortSignal, permit?: (address: string) => boolean, pdfTextOnly?: boolean): Promise<Bundle | null>;
   localPdf(name: string, data: ArrayBuffer, signal: AbortSignal): Promise<Passage[]>;
   image(url: string, signal: AbortSignal, maxBytes?: number): Promise<string | undefined>;

@@ -197,7 +197,8 @@ function relevantChange(q:string,tokens:string[],titles:string[]){
 }
 
 export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:NoticeInput,signal:AbortSignal,
-  checkedAt=new Date().toISOString(), select?: (b:Bundle, prior?:CampusInfoResult)=>Promise<CampusInfoResult|undefined>):Promise<CampusInfoResult|undefined>{
+  checkedAt=new Date().toISOString(), select?: (b:Bundle, prior?:CampusInfoResult)=>Promise<CampusInfoResult|undefined>,
+  verifyBody?: (b:Bundle)=>Promise<CampusInfoResult|undefined>):Promise<CampusInfoResult|undefined>{
   if(input.kind!=="text"||input.verify||input.attachment)return;
   const q=input.text;
   if(q.length>240||isAdmissionsQuestion(q)||risky.test(key(q))||changed.test(q)||safety.test(q)||/\d{6,}|메일|연락처|공개자료|제출서류|신청방법|지원자격|신청자격|통과기준|운영시간표|지원가능|최종마감|예정자/.test(key(q)))return;
@@ -207,8 +208,19 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   if(!target)return;
   const {score}=target;
   const accepts=({title,posted}:{title:string;posted:string})=>score(title,posted)>0;
+  function exact(b:Bundle){
+    const hits=distinct(target!.tokens,key(b.title)).filter(w=>!/^(?:하반기|상반기|장학생|장학금|모집인원|비교과|이벤트|교육과정|프로그램)$/.test(w));
+    return score(b.title,b.passages.find(p=>p.postedAt)?.postedAt??"")>0 &&
+      hits.join("").length>=4 && (hits.some(h=>h.length>=3)||hits.length>=2);
+  }
+  let preview:CampusInfoResult|undefined;
   const found=await campus.search(q,signal,q,{
     accepts,discoverTitles:accepts,discoveryScore:e=>score(e.title,e.posted),listCandidates:true,methodOnly:!!select,
+    acceptsBody:select&&verifyBody?async b=>{
+      if(!exact(b))return false;
+      preview=await verifyBody(b);
+      return !!preview;
+    }:undefined,
     narrowTitles:entries=>{
       // Prefer the publishing institution to departmental cross-posts when tied.
       const priority=(e:typeof entries[number])=>score(e.title,e.posted)*10+
@@ -225,11 +237,8 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   if(select&&found.bundles.length===1&&found.recentPosts?.length===1&&
      found.recentPosts[0].url===found.bundles[0].url&&found.recentPosts[0].title===found.bundles[0].title){
     const b=found.bundles[0];
-    const title=key(b.title);
-    const hits=distinct(target.tokens,title).filter(w=>!/^(?:하반기|상반기|장학생|장학금|모집인원|비교과|이벤트|교육과정|프로그램)$/.test(w));
-    const posted=b.passages.find(p=>p.postedAt)?.postedAt??"";
-    if(score(b.title,posted)>0&&hits.join("").length>=4&&(hits.some(h=>h.length>=3)||hits.length>=2)){
-      const picked=await select(b,direct);
+    if(exact(b)){
+      const picked=preview?.sources[0]?.url===b.url&&preview.title===b.title?preview:await select(b,direct);
       if(picked){
         if(found.note?.includes("실시간 검색 응답"))picked.notes.push("일부 게시판은 저장된 자료를 사용했어요.");
         return picked;
