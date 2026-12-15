@@ -11,6 +11,12 @@ export const labels: Record<Status, string> = {
 };
 
 export const notFound = "공식 자료에서 해당 내용을 찾을 수 없어요.";
+
+// Preserve the full citation in history, deduplicate only at display time.
+export function sectionText({heading,text}:{heading:string;text:string}){
+  const m=/^([가-힣 ]{2,15})\s*[:：]\s*(.+)$/s.exec(text);
+  return m&&m[1].trim()===heading?m[2]:text;
+}
 const missingTerm = "해당 학기의 공식 공지를 확보하지 못해 확인 결과를 확정하지 못했어요.";
 const defaultUnknown = "공개 원문에서 확인하지 못했어요.";
 
@@ -49,7 +55,7 @@ export function noteCopy(text: string) {
 }
 
 const importantNote = /같은 항목에 대한 안내가 달라|첨부 파일 대신 안내 화면|이미지로 된 안내|학교가 전달한 메뉴|확정하지 못했어요|보류했어요|공식 원문으로 확인하지 못한 항목|(?:상대 날짜|마감 시각)(?:를|은) 확인할 수 없어요|원래 게시일이 없어서|추가 검증을 마치지/;
-const contextNote = /^(?:샘플 자료|사용자 제공 카카오톡)/;
+const contextNote = /^(?:샘플 자료|사용자 제공 카카오톡|공식 공지의 관련 문구를 직접 발췌)/;
 const failureNote = /응답하지|연결하지|연결할 수 없|본문을 읽지 못|시간이 초과|API 키|사용량|(?:사용|요청) 한도|읽기에 실패|요청이 처리되지|설정한 Gemini 모델/;
 
 export function presentNotes(notes: string[], message?: ReturnType<typeof emptyMessage>, schedule?: NoticeSchedule) {

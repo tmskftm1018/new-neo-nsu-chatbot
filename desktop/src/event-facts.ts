@@ -46,25 +46,32 @@ export function eventSearch(q:string, now:string, named=false) {
   if(relatedDepartments(q).length>1)return;
   const tokens=words(q).filter(t=>!/^20\d\d/.test(t));
   const month=Number(monthIn(q));
+  const season=(s:string)=>/여름방학|여름학기|하계/.test(key(s))?"summer":/겨울방학|겨울학기|동계/.test(key(s))?"winter":"";
+  const wanted=season(q);
   const score=(title:string, posted:string)=>{
     const age=Date.parse(now)-campusPostingTime(posted);
     if(!guard.validTitle(title) || !sameNamedInstitution(q,title) || !(age>=0) || (!guard.year&&!guard.edition && age>366*86400000))return 0;
     if(/명단|진출자|선발결과|합격자|수상자|당첨자/.test(key(title)))return 0;
     const t=key(title);
+    if(wanted&&season(title)&&wanted!==season(title))return 0;
     const year=title.match(/(?<!\d)20\d{2}(?!\d)/)?.[0];
     if(guard.year && year!==guard.year && (year || posted.slice(0,4)!==guard.year))return 0;
     if(guard.term && academicTerm(title,true)?.semester!==guard.term.semester &&
        !new RegExp("^"+guard.term.year+"\\s*-\\s*"+guard.term.semester+"\\s+").test(title))return 0;
     if(guard.edition && !new RegExp("제"+guard.edition+"회").test(t))return 0;
     if(month && monthIn(title) && month!==Number(monthIn(title)))return 0;
-    const hits=distinct(tokens,t.replace(/수강과목/g,"수강"));
+    const hits=distinct(tokens,t.replace(/수강과목/g,"수강")).filter(h=>!season(h));
     if(guard.cohort && !hits.some(w=>w.length>=4))return 0;
     if(!guard.date && !hits.some(w=>w.length>=3&&!/^(?:비교과|교육과정|장학생|장학금|신청서|온라인|테스트|모집인원)$/.test(w))
       && hits.length<2)return 0;
     const weight=hits.reduce((sum,w)=>sum+Math.min(w.length,10),0);
     if(weight<4 && !(guard.date && weight>=2))return 0;
     if(guard.date && weight<4 && !/\d{4}\s*[-./년]\s*\d{1,2}\s*[-./월]\s*\d{1,2}/.test(title))return 0;
-    return weight+(guard.date && /\d{4}\s*[-./년]\s*\d{1,2}\s*[-./월]\s*\d{1,2}/.test(title)?20:0);
+    // Preserve amendments for the revision resolver. Distinguish a second
+    // intake from the regular one, even when both have the same subject.
+    const qualifiers=["추가","재접수","특별","예비","신입생","편입생","재학생","복학생","정규"];
+    const bonus=qualifiers.filter(t=>key(q).includes(t)&&key(title).includes(t)).length*2;
+    return weight+bonus+(wanted&&season(title)===wanted?2:0)+(guard.date && /\d{4}\s*[-./년]\s*\d{1,2}\s*[-./월]\s*\d{1,2}/.test(title)?20:0);
   };
   return {guard,tokens,score};
 }
@@ -82,7 +89,7 @@ export function requestedFacts(question:string){
   if(/이수학점|몇학점|최소학점|학점기준/.test(q))add("학점",s=>/\d+\s*학점/.test(s));
   if(/몇과목|과목수/.test(q))add("과목 수",s=>/\d+\s*과목/.test(s));
   if(/영향|증상|불편/.test(q))add("영향",s=>/증상|영향|접속\s*불가|이용\s*불가|서비스\s*중단/.test(s));
-  if(/장비|원인|사유|이유|작업내용/.test(q))add("작업 내용",s=>/교체|사유|원인|이유|작업\s*내용/.test(s));
+  if(/장비|원인|사유|이유|작업내용/.test(q))add("작업 내용",s=>/교체|사유|원인|이유|작업\s*내용|작업.{0,40}(?:고려|필요|소요)/.test(s));
   if(/며칠전|몇일전|사전신청기한/.test(q))add("신청 기한",s=>/\d+\s*일\s*전/.test(s));
   if(/어디에|제출처|접수처/.test(q))add("접수처",s=>/(?:센터|처|부|팀|실|과)(?:를|에|으로|\s*방문)/.test(s)&&/신청|제출|방문|접수/.test(s));
   if(/고지서|출력/.test(q)&&/언제|출력일|몇시/.test(q))add("출력 가능 시점",s=>/출력/.test(s)&&eventDate.test(s));

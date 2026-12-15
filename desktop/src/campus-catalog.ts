@@ -552,6 +552,14 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
         const doc = await readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry, matches.get(keyOf(entry)), run, options?.methodOnly);
           if (!doc || (narrowed && !narrowed(doc.entry))) return;
           if(!guard.validBundle(doc.bundle)){
+            // A positive opposite half-year in the body is a scope mismatch.
+            // An unread post or one without a clear period remains unresolved.
+            if(guard.half && doc.bodyRead && doc.entry.title===entry.title){
+              const header=doc.bundle.passages.filter(p=>p.kind==="official"&&!p.extraction&&!p.fileName&&p.url===doc.bundle.url)
+                .map(p=>p.text).join(" ").slice(0,180);
+              if(!header.includes(guard.half)&&header.includes(guard.half==="상반기"?"하반기":"상반기"))
+                outsideScope.add(keyOf(entry));
+            }
             // Record positive evidence of a different cohort separately
             // from pages that were unavailable or only available as images.
             if(guard.cohort && doc.bodyRead && doc.entry.title===entry.title &&

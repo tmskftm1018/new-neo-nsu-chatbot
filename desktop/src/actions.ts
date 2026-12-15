@@ -44,6 +44,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
   let started = 0;
   const agencyMemo=createAgencyMemo();
   let geminiRetryAt = 0;
+  let unavailableUntil = 0;
   const reserveGemini=createRequestWindow();
   const snapshot = () => progress ? { ...progress, elapsed: Date.now() - started } : null;
 
@@ -106,7 +107,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const settings = settingsSchema.parse(input);
       const response = await updateSettings(settings);
       agencyMemo.clear();
-      if (settings.gemini !== undefined || settings.model) geminiRetryAt = 0;
+      if (settings.gemini !== undefined || settings.model) geminiRetryAt = unavailableUntil = 0;
       return response;
     });
     handle("history", () => {
@@ -137,12 +138,17 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const turn = canContinue(rawInput) ? { question: rawInput.text, ...resolveTurn(rawInput.text, previous) } : undefined;
       const input = { ...rawInput, text: turn?.resolved ?? rawInput.text };
       let configured: Promise<Providers> | undefined;
+      // Do not retry an overloaded model in another phase of this turn.
+      let degraded = Date.now()<unavailableUntil;
+      const busy="Gemini가 일시적으로 응답하지 않아 학교 원문에서 확인한 내용만 보여드려요.";
+      if(degraded)stats.modelNotice=busy;
       const connected = () => configured ??= credentials().then(providersFor).then(provider => {
         provider.onUsage = n => { stats.tokens = (stats.tokens ?? 0) + n; };
         return provider;
       });
       const providers: Providers = {
         async ask(...args) {
+          if(degraded)throw new ModelUnavailableError(busy);
           if (Date.now() < geminiRetryAt) throw new ModelUnavailableError("Gemini 사용 한도로 잠시 요청을 쉬고 있어요. 확인할 수 있는 공식 자료를 먼저 보여드려요.");
           const provider = await connected();
           args[2].throwIfAborted();
@@ -163,6 +169,11 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
           try { return await provider.ask(...args); }
           catch (error) {
             if(error instanceof ModelUnavailableError && /\((429|503)\)/.test(error.message))stats.modelNotice=error.message;
+            if(error instanceof ModelUnavailableError && error.message.includes("(503)")){
+              unavailableUntil=Date.now()+30_000;
+              degraded=true;
+              stats.modelNotice=busy;
+            }
             if (error instanceof ModelUnavailableError && error.message.includes("사용 한도")) geminiRetryAt = Date.now() + 60_000;
             throw error;
           } finally { timings.model+=Date.now()-requestedAt; }
@@ -181,7 +192,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
         const keys=connection();
         const collected=[...documents.values()];
         if(!confidential)recoverNamedExcerpts(input,result,collected);
-        if (!confidential && keys.gemini && Date.now()>=geminiRetryAt) {
+        if (!confidential && keys.gemini && !degraded && Date.now()>=geminiRetryAt) {
           if(event && coveredEvent(input.text,result,collected)){
             stats.completion={state:"verified",missing:0,filled:0,searched:false};
           }else{
@@ -192,7 +203,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
         signal.throwIfAborted();
         const schoolDone=Date.now();
         timings.school=schoolDone-started;
-        if (!confidential && keys.gemini) {
+        if (!confidential && keys.gemini && !degraded && Date.now()>=geminiRetryAt) {
           await supplementFromAgency({ input, result, stats, signal, images, providers, tavily:keys.tavily,
             reader:sources?.agencyReader ?? reader, memo:agencyMemo, remainingMs:130_000-(Date.now()-started) });
         }
@@ -234,25 +245,32 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       stats.stage = "질문에 맞는 공식 자료를 찾고 있어요";
       const graduate = await readGraduateAdmissions(input, publicHtml, reader, signal);
       if (graduate) return finish(graduate);
-      const choose = input.kind==="text" && !input.attachment && !input.verify && connection().gemini &&
-        Date.now()>=geminiRetryAt && multiPart(input.text);
+      const choose = input.kind==="text" && !input.attachment && !input.verify && multiPart(input.text);
       const compound = input.kind==="text" && (choose || requestedFacts(input.text).length>1);
       if (compound) {
         const now=new Date().toISOString();
-        let selected=false;
+        let selected=false,excerpt=false;
         const facts = await readEventFacts(campus,input,signal,now,choose ? async (article,prior)=>{
           if(prior && coveredEvent(input.text,prior,[article]))return;
-          try {
-            const answer=await selectArticleRows(input.text,now,article,providers,signal);
-            selected=!!answer;
-            return answer;
-          }catch(error){
-            signal.throwIfAborted();
-            if(!(error instanceof ModelUnavailableError || error instanceof z.ZodError))throw error;
+          if(connection().gemini&&!degraded&&Date.now()>=geminiRetryAt){
+            try {
+              const answer=await selectArticleRows(input.text,now,article,providers,signal);
+              if(answer){selected=true;return answer;}
+              // An explicit abstention is different from an unavailable service.
+              return;
+            }catch(error){
+              signal.throwIfAborted();
+              if(!(error instanceof ModelUnavailableError || error instanceof z.ZodError))throw error;
+            }
           }
+          const local=await selectArticleRows(input.text,now,article,undefined,signal);
+          selected=excerpt=!!local;
+          return local;
         }:undefined);
         if(facts && selected){
-          stats.completion={state:"verified",missing:0,filled:facts.sections.length,searched:false};
+          stats.completion={state:excerpt?"incomplete":"verified",missing:0,filled:facts.sections.length,searched:false,
+            ...(excerpt?{recovered:facts.sections.length}:{})};
+          if(excerpt&&degraded)facts.notes.unshift(busy);
           timings.school=Date.now()-started;
           return save(facts,false,turn);
         }

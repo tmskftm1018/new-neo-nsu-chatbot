@@ -4,7 +4,7 @@ import type { AgencyGuide, CampusInfoResult, Evidence, NoticeResult } from "../c
 
 import { allTimesMissing, answerTokens, answerBlocks } from "./answer-layout.ts";
 import { Icon } from "./Icon.tsx";
-import { compareEndDates, claimCopy, emptyMessage, groupMissing, labels, presentNotes, scheduleCopy } from "./answer-copy.ts";
+import { compareEndDates, claimCopy, emptyMessage, groupMissing, labels, presentNotes, scheduleCopy, sectionText } from "./answer-copy.ts";
 
 const stamp = new Intl.DateTimeFormat("ko-KR", {
   year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Seoul",
@@ -206,7 +206,7 @@ export function CampusAnswer({ result, choose, open, followUp }: {
       </dl>
       <p className="period-status">{/^접수 (예정|기간|종료|중)$/.test(section.period.status) && "확인 당시 "}{scheduleCopy({...section.period, evidence:section.evidence})}
         {section.period.revision && " · " + section.period.revision}</p>
-    </> : <AnswerText text={result.title === "최근 공지" ? section.text.replace(/본문 미확인$/, "본문을 읽지 못했어요") : section.text} />}
+    </> : <AnswerText text={result.title === "최근 공지" ? section.text.replace(/본문 미확인$/, "본문을 읽지 못했어요") : sectionText(section)} />}
     <EvidenceButtons items={section.evidence} choose={choose} />
   </>;
 

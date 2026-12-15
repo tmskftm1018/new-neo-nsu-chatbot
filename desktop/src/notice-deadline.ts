@@ -431,6 +431,7 @@ export function groundNoticeDeadline(item: Pick<Claim, "label" | "claim">, input
   before = asksOriginalPeriod(input)): Finding | undefined {
   if (!deadlineItem.test(item.label + " " + item.claim) && !(onlyItem && deadlineItem.test(input))) return undefined;
   const itemText = item.label + " " + item.claim;
+  if(/근무|휴게|운영\s*시간|점심/.test(item.label)&&!/신청|접수|모집/.test(item.label))return;
   if(!onlyItem && !/마감|기한|언제까지/.test(item.label.replace(/\s/g,"")) &&
     /점심|근무|휴게|운영\s*시간|소요|장소|비용|금액|방법|조건|대상|인원|횟수/.test(item.label))return;
   const otherDeadline = /(?:가구원\s*동의|서류\s*제출|등록금\s*납부)\s*(?:마감|기한|은\s*언제까지)/;
