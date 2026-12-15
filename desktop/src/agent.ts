@@ -1,4 +1,4 @@
-import { noticeScopeGuard } from "./notice-scope.ts";
+import { noticeScopeGuard, sameNamedInstitution } from "./notice-scope.ts";
 import {programScope} from "./program-scope.ts";
 import { checkedRefs,conflictingProofs,reviewText } from "./answer-review.ts";
 import type { Investigation } from "./investigation.ts";
@@ -191,7 +191,7 @@ export async function runNotice(reader: Reader, providers: Providers, input: Not
   const query = fixedScope?.query ?? (program ? [program.topic,input.text.match(/20\d{2}\s*(?:학년도|년)?\s*[-.]?\s*[12]\s*학기/)?.[0]].filter(Boolean).join(" ") : plan.query);
   const scopedBundles = (sources: Bundle[]) => (scope ? academicNoticeBundles(sources, scope) :
     seasonal ? sources.filter(bundle => officialCampusUrl(bundle.url) && sameSeasonalNoticeTitle(bundle.title, seasonal)) : program ? sources.filter(b=>program.accepts(b.title)) : sources
-  ).filter(guard.validBundle);
+  ).filter(b=>guard.validBundle(b)&&(!plainCampusQuestion||sameNamedInstitution(input.text,b.title)));
   const campusQueries = new Set<string>();
   const revisionPosts = new Map<string, RecentPost>();
   const revisionQuestion = input.kind === "text" && !input.verify && !input.attachment &&

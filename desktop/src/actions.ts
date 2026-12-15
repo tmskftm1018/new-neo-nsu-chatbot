@@ -1,6 +1,7 @@
 import { completeSchoolAnswer, coveredEvent, recoverNamedExcerpts } from "./answer-completion.ts";
 import { createRequestWindow } from "./providers.ts";
 import { readEventFacts, requestedFacts } from "./event-facts.ts";
+import {multiPart, selectArticleRows} from "./article-rows.ts";
 import { readNoticeDetails } from "./notice-details.ts";
 import { createAgencyMemo } from "./agency-memo.ts";
 import { supplementFromAgency } from "./agency-research.ts";
@@ -233,9 +234,28 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       stats.stage = "질문에 맞는 공식 자료를 찾고 있어요";
       const graduate = await readGraduateAdmissions(input, publicHtml, reader, signal);
       if (graduate) return finish(graduate);
-      const compound = input.kind==="text" && requestedFacts(input.text).length>1;
+      const choose = input.kind==="text" && !input.attachment && !input.verify && connection().gemini &&
+        Date.now()>=geminiRetryAt && multiPart(input.text);
+      const compound = input.kind==="text" && (choose || requestedFacts(input.text).length>1);
       if (compound) {
-        const facts = await readEventFacts(campus,input,signal);
+        const now=new Date().toISOString();
+        let selected=false;
+        const facts = await readEventFacts(campus,input,signal,now,choose ? async (article,prior)=>{
+          if(prior && coveredEvent(input.text,prior,[article]))return;
+          try {
+            const answer=await selectArticleRows(input.text,now,article,providers,signal);
+            selected=!!answer;
+            return answer;
+          }catch(error){
+            signal.throwIfAborted();
+            if(!(error instanceof ModelUnavailableError || error instanceof z.ZodError))throw error;
+          }
+        }:undefined);
+        if(facts && selected){
+          stats.completion={state:"verified",missing:0,filled:facts.sections.length,searched:false};
+          timings.school=Date.now()-started;
+          return save(facts,false,turn);
+        }
         if (facts) return finish(facts,false,true);
       }
       const details = await readNoticeDetails(campus,input,signal);

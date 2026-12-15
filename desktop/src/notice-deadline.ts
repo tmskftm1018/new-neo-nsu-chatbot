@@ -1,6 +1,7 @@
 import type { Claim, Evidence, NoticeSchedule, PdfOcrField, Status } from "./contracts.ts";
 import { workStudyApplicationTitle } from "./work-study-scope.ts";
 import { campusPostingTime } from "./campus-dates.ts";
+import {sameNamedInstitution} from "./notice-scope.ts";
 
 type DateMark = { year?: number; month: number; day: number; clock?: string; start: number; end: number };
 type DateValue = { year: number; month: number; day: number; clock?: string };
@@ -281,6 +282,7 @@ export function requestsNoticePeriod(question: string) {
 }
 
 export function noticeTopicMatches(question: string, title: string) {
+  if(!sameNamedInstitution(question,title))return false;
   const familyTopics = ["복학", "수강신청", "국가근로", "국가장학", "휴학", "졸업논문", "전과", "재입학"];
   const stripped = (value: string) => value.normalize("NFKC").replace(/[^가-힣A-Za-z0-9]/g, "");
   const compactQuestion = stripped(question);
@@ -429,6 +431,8 @@ export function groundNoticeDeadline(item: Pick<Claim, "label" | "claim">, input
   before = asksOriginalPeriod(input)): Finding | undefined {
   if (!deadlineItem.test(item.label + " " + item.claim) && !(onlyItem && deadlineItem.test(input))) return undefined;
   const itemText = item.label + " " + item.claim;
+  if(!onlyItem && !/마감|기한|언제까지/.test(item.label.replace(/\s/g,"")) &&
+    /점심|근무|휴게|운영\s*시간|소요|장소|비용|금액|방법|조건|대상|인원|횟수/.test(item.label))return;
   const otherDeadline = /(?:가구원\s*동의|서류\s*제출|등록금\s*납부)\s*(?:마감|기한|은\s*언제까지)/;
   if (otherDeadline.test(itemText)) return { status: "unknown", reason: "별도 일정의 마감은 첨부나 공식 공고에서 직접 확인해 주세요." };
   const dates: Deadline[] = evidence.flatMap(proof => {

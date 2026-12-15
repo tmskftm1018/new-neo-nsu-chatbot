@@ -11,6 +11,15 @@ const editions = (s:string) => unique([...s.matchAll(/제\s*(\d{1,3})\s*회(?!�
 const single = (v:string[])=>v.length===1?v[0]:undefined;
 const allows = (values:string[], target?:string)=>!target || !values.length || values.includes(target);
 
+// Shared by school search, revision selection and subsequent citation checks.
+// A generic word like "장학생" cannot identify a sponsoring institution.
+export function sameNamedInstitution(question:string,title:string){
+  const names=unique([...question.matchAll(/(?:^|[^가-힣])([가-힣]{2,12}(?:연구원|장학회|재단|진흥원|공단|협의회))(?:에서|이랑|의|가|은|는|이|을|를|와|과|도|에)?(?=$|[^가-힣])/g)]
+    .map(m=>m[1]));
+  if(names.length!==1||/비교|차이|다른/.test(question))return true;
+  return title.replace(/\s/g,"").includes(names[0]);
+}
+
 // The user's constraints must survive even when a generated search term omits them.
 // A date describing a personal situation or a proposed answer is not a notice ID.
 export function noticeScopeGuard(question:string) {

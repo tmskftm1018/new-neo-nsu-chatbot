@@ -6,7 +6,7 @@ import type {Investigation} from "./investigation.ts";
 import {selectContext, type Bundle, type Passage} from "./documents.ts";
 import {checkedRefs, conflictingProofs} from "./answer-review.ts";
 import {officialCampusUrl} from "./campus-info-sources.ts";
-import {noticeScopeGuard} from "./notice-scope.ts";
+import {noticeScopeGuard,sameNamedInstitution} from "./notice-scope.ts";
 import {campusPostingTime} from "./campus-dates.ts";
 import {academicTerm} from "./academic-notices.ts";
 import {planQuestion} from "./question-plan.ts";
@@ -144,7 +144,7 @@ function topicFrom(q:string,topic:string) {
 }
 
 function permitted(b:Bundle,q:string,now:string) {
-  if(!officialCampusUrl(b.url)||conflict.test(b.title)||!noticeScopeGuard(q).validBundle(b))return false;
+  if(!officialCampusUrl(b.url)||conflict.test(b.title)||!sameNamedInstitution(q,b.title)||!noticeScopeGuard(q).validBundle(b))return false;
   const posted=b.passages.find(p=>p.postedAt)?.postedAt;
   const age=posted?Date.parse(now)-campusPostingTime(posted):0;
   if(!Number.isFinite(age)||age<0||(!/20\d\d/.test(q)&&age>366*86400000))return false;
@@ -192,7 +192,7 @@ function appropriate(part:string,quote:string){
     [/금액|얼마(?!나)|비용|지원액|장학금액|수강료|참가비/,/\d[\d,.]*\s*(?:천|만|백만)?\s*원|무료|무상/],
     [/마일리지|몇\s*점|포인트/,/\d+(?:\.\d+)?\s*(?:점|포인트)/],
     [/몇\s*명|인원|정원/,/\d+\s*명/],
-    [/몇\s*회|몇\s*번|횟수/,/\d+\s*회(?!차)/],
+    [/몇\s*회|몇\s*번|횟수/,/\d+\s*(?:회(?!차)|번)/],
     [/장소|위치|몇\s*호|어디서/,/[가-힣]{2,}관|호실|강당|회의실|강의실|[가-힣]+홀|\d+\s*(?:층|호)|온라인|비대면/],
     [/시간대|몇\s*시|시각/,/\d{1,2}\s*(?:시|:\s*\d{2})/],
     [/며칠|날짜|마감일/,/\d{1,2}\s*(월|일|[./-]\s*\d{1,2})/],
@@ -237,7 +237,8 @@ function verified(c:Context,item:Proposal,doc:ReturnType<typeof material>,topic:
 // Strip only question endings. A different action, round or endpoint
 // (such as a submission vs payment deadline) remains a distinct claim.
 function labelKey(label:string){
-  return key(label).replace(/(?:은|는|이|가)?(?:언제|어디|얼마|몇시)(?:부터|까지)?(?:였고|였어|이고|인가요|인지|야|예요|야해|해)?$/,"");
+  return key(label).replace(/(?:은|는|이|가)?(?:언제|어디|얼마|몇시)(?:부터|까지)?(?:였고|였어|이고|인가요|인지|야|예요|야해|해)?$/,"")
+    .replace(/날짜와시각$/,"일시");
 }
 function sameLabel(a:string,b:string){
   const label=labelKey(a);
@@ -250,7 +251,15 @@ function addEvidence(result:Answer,part:string,e:Evidence) {
     if(!result.sources.some(s=>s.url===url))result.sources.push({label:e.title,url});
     if(result.sections.length===1 && result.title==="학교 정보 확인")result.title=e.title;
   }else{
-    const targets=result.items.filter(i=>i.status==="unknown" && sameLabel(i.label,part));
+    const exact=result.items.filter(i=>i.status==="unknown" && sameLabel(i.label,part));
+    // A bare endpoint can fill one application slot, never a competing
+    // payment, document or interview slot. Preserve its existing ID.
+    const endpoint=labelKey(part);
+    const related=result.items.filter(i=>labelKey(i.label).endsWith(endpoint));
+    const targets=!exact.length && /^(시작|마감)(일시|일|시각)?$/.test(endpoint) &&
+      related.length===1 && /^(신청|접수)/.test(labelKey(related[0].label)) &&
+      /(?:신청|접수)\s*(?:기간|기한|일시|시작|마감)/.test(e.quote)
+      ?related.filter(i=>i.status==="unknown"):exact;
     const target=targets.length===1?targets[0]:undefined;
     if(target)Object.assign(target,{reason:e.quote,status:"supported",evidence:[e]});
     else result.items.push({id:"extra-"+result.items.length,label:part,claim:part,reason:e.quote,status:"supported",evidence:[e]});

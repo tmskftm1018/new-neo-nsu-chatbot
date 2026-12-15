@@ -2,7 +2,7 @@ import type { CampusCatalog } from "./campus-catalog.ts";
 import type { Bundle } from "./documents.ts";
 import type { CampusInfoResult, NoticeInput } from "./contracts.ts";
 import { campusPostingTime } from "./campus-dates.ts";
-import { noticeScopeGuard } from "./notice-scope.ts";
+import { noticeScopeGuard, sameNamedInstitution } from "./notice-scope.ts";
 import { isAdmissionsQuestion, officialCampusUrl } from "./campus-info-sources.ts";
 import { headerConflict } from "./application-brief.ts";
 import { relatedDepartments } from "./nsu-departments.ts";
@@ -40,15 +40,15 @@ function distinct(words:string[],text:string){
 
 // Prefer an exact event identity to a generic date or semester hit. An
 // explicit department is handled by the catalog, not by title similarity.
-export function eventSearch(q:string, now:string) {
+export function eventSearch(q:string, now:string, named=false) {
   const guard=noticeScopeGuard(q);
-  if(!guard.year && !guard.edition && !guard.cohort && !relatedDepartments(q).length)return;
+  if(!named && !guard.year && !guard.edition && !guard.cohort && !relatedDepartments(q).length)return;
   if(relatedDepartments(q).length>1)return;
   const tokens=words(q).filter(t=>!/^20\d\d/.test(t));
   const month=Number(monthIn(q));
   const score=(title:string, posted:string)=>{
     const age=Date.parse(now)-campusPostingTime(posted);
-    if(!guard.validTitle(title) || !(age>=0) || (!guard.year&&!guard.edition && age>366*86400000))return 0;
+    if(!guard.validTitle(title) || !sameNamedInstitution(q,title) || !(age>=0) || (!guard.year&&!guard.edition && age>366*86400000))return 0;
     if(/명단|진출자|선발결과|합격자|수상자|당첨자/.test(key(title)))return 0;
     const t=key(title);
     const year=title.match(/(?<!\d)20\d{2}(?!\d)/)?.[0];
@@ -190,18 +190,18 @@ function relevantChange(q:string,tokens:string[],titles:string[]){
 }
 
 export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:NoticeInput,signal:AbortSignal,
-  checkedAt=new Date().toISOString()):Promise<CampusInfoResult|undefined>{
+  checkedAt=new Date().toISOString(), select?: (b:Bundle, prior?:CampusInfoResult)=>Promise<CampusInfoResult|undefined>):Promise<CampusInfoResult|undefined>{
   if(input.kind!=="text"||input.verify||input.attachment)return;
   const q=input.text;
   if(q.length>240||isAdmissionsQuestion(q)||risky.test(key(q))||changed.test(q)||safety.test(q)||/\d{6,}|메일|연락처|공개자료|제출서류|신청방법|지원자격|신청자격|통과기준|운영시간표|지원가능|최종마감|예정자/.test(key(q)))return;
   const fields=requestedFacts(q);
-  if(!fields.length)return;
-  const target=eventSearch(q,checkedAt);
+  if(!fields.length&&!select)return;
+  const target=eventSearch(q,checkedAt,!!select);
   if(!target)return;
   const {score}=target;
   const accepts=({title,posted}:{title:string;posted:string})=>score(title,posted)>0;
   const found=await campus.search(q,signal,q,{
-    accepts,discoverTitles:accepts,discoveryScore:e=>score(e.title,e.posted),listCandidates:true,
+    accepts,discoverTitles:accepts,discoveryScore:e=>score(e.title,e.posted),listCandidates:true,methodOnly:!!select,
     narrowTitles:entries=>{
       // Prefer the publishing institution to departmental cross-posts when tied.
       const priority=(e:typeof entries[number])=>score(e.title,e.posted)*10+
@@ -214,7 +214,22 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   signal.throwIfAborted();
   if(found.more||found.recentPosts?.some(p=>!p.bodyRead||
     (changed.test(p.title)&&!found.bundles.some(b=>b.url===p.url && b.title===p.title))))return;
-  return extractEventFacts(q,checkedAt,found.bundles,found.note);
+  const direct=extractEventFacts(q,checkedAt,found.bundles,found.note);
+  if(select&&found.bundles.length===1&&found.recentPosts?.length===1&&
+     found.recentPosts[0].url===found.bundles[0].url&&found.recentPosts[0].title===found.bundles[0].title){
+    const b=found.bundles[0];
+    const title=key(b.title);
+    const hits=distinct(target.tokens,title).filter(w=>!/^(?:하반기|상반기|장학생|장학금|모집인원|비교과|이벤트|교육과정|프로그램)$/.test(w));
+    const posted=b.passages.find(p=>p.postedAt)?.postedAt??"";
+    if(score(b.title,posted)>0&&hits.join("").length>=4&&(hits.some(h=>h.length>=3)||hits.length>=2)){
+      const picked=await select(b,direct);
+      if(picked){
+        if(found.note?.includes("실시간 검색 응답"))picked.notes.push("일부 게시판은 저장된 자료를 사용했어요.");
+        return picked;
+      }
+    }
+  }
+  return direct;
 }
 
 // Reusable when an agent has no usable answer. Limit extraction to the
