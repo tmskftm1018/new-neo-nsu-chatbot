@@ -21,7 +21,11 @@ export function noticeScopeGuard(question:string) {
     ? single(unique(dates(question))) : undefined;
   const round = !compare ? single(rounds(question)) : undefined;
   const edition = !compare ? single(editions(question)) : undefined;
+  // Only treat a parenthesized number attached to a name as a series
+  // identifier. Standalone list numbering in the question is not a filter.
+  const sequence = !compare ? single([...question.matchAll(/[가-힣A-Za-z]\(\s*(\d{1,3})\s*\)/g)].map(m=>m[1])) : undefined;
   const validTitle = (title:string)=>{
+    if(sequence && !new RegExp("\\(\\s*"+sequence+"\\s*\\)").test(title))return false;
     const short = title.match(/^(?:\[[^\]]{1,20}\]\s*)?(\d{2})\s*[-.]\s*([12])\s*학기/);
     const ds=dates(title);
     const ys=unique([...years(title),...ds.map(d=>d.slice(0,4)),...(short?["20"+short[1]]:[])]);

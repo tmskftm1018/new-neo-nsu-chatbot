@@ -151,6 +151,15 @@ export function AnswerTools({
             {stats.review.filtered > 0 && " " + stats.review.filtered + "개 항목에서 확인되지 않은 내용을 뺐어요."}
           </p>}
           {stats.review && stats.review.filled>0 && <p>빠진 항목 {stats.review.filled}개를 같은 공식 페이지에서 찾아 덧붙였어요.</p>}
+          {stats.completion && <p>
+            {stats.completion.missing>0
+              ? "질문에서 빠진 항목 "+stats.completion.missing+"개 중 "+stats.completion.filled+"개를 원문에서 확인했어요."
+              : stats.completion.state==="done" ? "AI가 추가로 확인할 항목을 찾지 못했어요."
+              : stats.completion.state==="incomplete" && !stats.completion.recovered ? "추가로 확인할 수 있는 답을 찾지 못했어요." : ""}
+            {stats.completion.searched && " 학교 게시판을 한 번 더 검색했어요."}
+            {stats.completion.state==="stopped" && " 누락 항목 검사를 마치지 못해 확인된 내용만 표시했어요."}
+            {stats.completion.recovered && " 공식 공지의 일치하는 문구 "+stats.completion.recovered+"건을 다시 찾아 표시했어요."}
+          </p>}
           {stats.timings && <p>학교 답변 준비 {(stats.timings.school/1000).toFixed(1)}초 · 추가 조사 {(stats.timings.agency/1000).toFixed(1)}초
             <br/>전체 시간 중 AI 응답 대기 {(stats.timings.model/1000).toFixed(1)}초{stats.reused ? " · 저장된 공지 재사용 "+stats.reused+"회" : ""}</p>}
           {stats.pdfTextOnly && <p>PDF {stats.pdfTextOnly}건에서 텍스트를 검색했어요. 이미지 속 날짜와 자격은 관련 질문을 받을 때 분석해요.</p>}

@@ -110,7 +110,7 @@ function matchedSections(q:string,b:Bundle,fields:Match[],tokens:string[]){
   const lines=rows(b).filter(guard.validQuote);
   const bodyWords=tokens.filter(t=>!key(b.title).includes(t) && !/^(?:며칠|몇시|언제|시작|기간|신청|시간|가능)/.test(t));
   const event=key(q).match(/본선|예선|결승|예비고사|면접|실기고사/)?.[0];
-  const group=key(q).match(/대학원생|대학생|학부생|졸업생/)?.[0];
+  const group=key(q).match(/대학원생|대학생(?!활)|학부생|졸업생/)?.[0];
   const round=key(q).match(/(?<!\d)(\d+)회차/)?.[1];
   const selected=new Map<string,string>();
   const missing:string[]=[];
@@ -165,7 +165,7 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   if(!fields.length)return;
   const target=eventSearch(q,checkedAt);
   if(!target)return;
-  const {score,guard,tokens}=target;
+  const {score}=target;
   const accepts=({title,posted}:{title:string;posted:string})=>score(title,posted)>0;
   const found=await campus.search(q,signal,q,{
     accepts,discoverTitles:accepts,listCandidates:true,
@@ -179,9 +179,35 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   });
   signal.throwIfAborted();
   if(found.more||found.recentPosts?.some(p=>!p.bodyRead||changed.test(p.title)))return;
-  const candidates=found.bundles.filter(b=>officialCampusUrl(b.url)&&guard.validBundle(b)&&
-    accepts({title:b.title,posted:b.passages[0]?.postedAt??""}));
+  return extractEventFacts(q,checkedAt,found.bundles,found.note);
+}
+
+// Reusable when an agent has no usable answer. Limit extraction to the
+// strongest matching title(s) and require agreement across equal matches.
+export function extractEventFacts(q:string,checkedAt:string,bundles:Bundle[],note?:string):CampusInfoResult|undefined {
+  const target=eventSearch(q,checkedAt);
+  if(!target||risky.test(key(q))||changed.test(q)||isAdmissionsQuestion(q))return;
+  const {score,guard,tokens}=target;
+  const fields=requestedFacts(q);
+  if(!fields.length)return;
+  const scored=bundles.filter(b=>officialCampusUrl(b.url)&&guard.validBundle(b))
+    .map(b=>({b,rank:score(b.title,b.passages[0]?.postedAt??"")})).filter(r=>r.rank>0);
+  const best=Math.max(...scored.map(r=>r.rank));
+  const candidates=scored.filter(r=>r.rank===best).map(r=>r.b).sort((a,b)=>
+    campusPostingTime(b.passages[0].postedAt!)-campusPostingTime(a.passages[0].postedAt!));
   if(!candidates.length || candidates.some(b=>changed.test(b.title)))return;
+  // An amendment elsewhere on the same board can share a short word.
+  // Only discount that hit when a longer title phrase identifies the event
+  // and the amendment has no distinctive word in common with it.
+  const amendments=scored.filter(r=>changed.test(r.b.title));
+  if(amendments.length){
+    const anchors=tokens.filter(t=>t.length>=3 && candidates.every(b=>key(b.title).includes(t)));
+    const phrases=[...q.matchAll(/[가-힣A-Za-z]{2,}(?:\s+[가-힣A-Za-z]+){0,3}/g)]
+      .flatMap(m=>m[0].split(/\s+/).map((_,i,a)=>key(a.slice(0,i+1).join(""))));
+    const named=phrases.some(p=>p.length>=5 && anchors.some(a=>p.includes(a)) &&
+      candidates.every(b=>key(b.title).includes(p)));
+    if(!named || amendments.some(r=>anchors.some(a=>key(r.b.title).includes(a))))return;
+  }
   const answers=candidates.map(b=>{
     const first=b.passages.find(p=>p.kind==="official"&&!p.fileName&&!p.extraction&&p.url===b.url);
     if(!first || headerConflict({kind:"official",title:b.title,url:b.url,quote:first.text}))return;
@@ -191,7 +217,7 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   if(!first?.sections.length || answers.some(a=>!a||JSON.stringify(a.sections.map(s=>s.text))!==JSON.stringify(first.sections.map(s=>s.text))))return;
   const b=candidates[0];
   const notes=["질문과 관련된 공식 공지의 문구를 그대로 보여드려요."];
-  if(found.note?.includes("실시간 검색 응답"))notes.push("일부 게시판은 저장된 자료를 사용했어요.");
+  if(note?.includes("실시간 검색 응답"))notes.push("일부 게시판은 저장된 자료를 사용했어요.");
   if(first.missing.length)notes.push("공식 원문으로 확인하지 못한 항목이 있어요. "+first.missing.join(" · "));
   return {kind:"campus-info",title:b.title,question:q,format:"list",checkedAt,
     sections:first.sections,notes,sources:[{label:b.title,url:b.url}]};

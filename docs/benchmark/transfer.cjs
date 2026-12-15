@@ -27,9 +27,14 @@ function score(questions,marks){
 }
 const original=load("unseen-questions","65b3406fbbfa298a7b7662573e67e1031ed83793b6f68a6a40654ed412a5b145");
 const fresh=load("transfer-questions","0a56f6d3ba29715bea74ce6a834e96a2e431389915831ec1673b2dafa2bb721b");
+const audit=load("completion-marks");
 assert.equal(new Set([...original,...fresh].map(r=>r.source)).size,22);
 console.table({
   before:score(original,load("unseen-marks")),
   retest:score(original,load("unseen-retest")),
-  fresh:score(fresh,load("transfer-marks"))
+  fresh:score(fresh,load("transfer-marks")),
+  auditFirst:score(fresh,audit.first),
+  auditRepeat:score(fresh,audit.repeat)
 });
+assert.deepEqual(audit.single.map(m=>m.id),["V01"]);
+console.log("Separate single check (excluded from both six-question totals)",audit.single[0].grade);

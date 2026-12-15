@@ -1,3 +1,4 @@
+import { completeSchoolAnswer } from "./answer-completion.ts";
 import { readEventFacts, requestedFacts } from "./event-facts.ts";
 import { readNoticeDetails } from "./notice-details.ts";
 import { createAgencyMemo } from "./agency-memo.ts";
@@ -143,6 +144,8 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
           const provider = await connected();
           stats.stage = args[0].startsWith("추가 조사 판단") ? "외부 기관 자료가 더 필요한지 판단하고 있어요" : args[0].startsWith("사용자가 확인하려는") ? "확인할 항목을 정리하고 있어요" : "답변과 인용 근거를 대조하고 있어요";
           const requestedAt=Date.now();
+          if(args[0].startsWith("답변 누락 점검"))stats.stage="질문에서 빠진 답이 있는지 확인하고 있어요";
+          if(args[0].startsWith("누락 항목 추가 조사"))stats.stage="추가 자료에서 빠진 항목을 확인하고 있어요";
           stats.modelCalls++;
           try { return await provider.ask(...args); }
           catch (error) {
@@ -158,11 +161,17 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
         },
       };
       const images: Passage[] = [];
+      const documents = new Map<string,Bundle>();
       const finish = async (result: HistoryItem["result"], confidential = false) => {
+        signal.throwIfAborted();
+        const keys=connection();
+        if (!confidential && keys.gemini && Date.now()>=geminiRetryAt) {
+          await completeSchoolAnswer({input,result,providers,catalog:campus,run,signal,
+            documents:[...documents.values()],remainingMs:130_000-(Date.now()-started)});
+        }
         signal.throwIfAborted();
         const schoolDone=Date.now();
         timings.school=schoolDone-started;
-        const keys=connection();
         if (!confidential && keys.gemini) {
           await supplementFromAgency({ input, result, stats, signal, images, providers, tavily:keys.tavily,
             reader:sources?.agencyReader ?? reader, memo:agencyMemo, remainingMs:130_000-(Date.now()-started) });
@@ -174,6 +183,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const pages = new Set<string>();
       function track<T extends { bundles: Bundle[] }>(found: T) {
         for (const row of found.bundles) {
+          if(documents.size<32 || documents.has(row.url))documents.set(row.url,row);
           if(!pages.has(row.url) && images.length<12) images.push(...row.passages.filter(p=>p.extraction==="ocr").slice(0,2));
           pages.add(row.url);
         }
