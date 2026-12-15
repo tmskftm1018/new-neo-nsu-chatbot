@@ -78,7 +78,6 @@ export function AnswerTools({
   const [copy, setCopy] = useState("");
   const [fallback, setFallback] = useState("");
   const next = followUps(item);
-  const stats = item.stats;
   const event = item.result.kind === "notice" && deadlineEvent(item.result, item.id);
   async function copyAnswer() {
     const value = shareText(item);
@@ -130,48 +129,6 @@ export function AnswerTools({
             ))}
           </div>
         </>
-      )}
-      {stats && (
-        <details>
-          <summary>조사 기록 · {(stats.elapsed / 1000).toFixed(1)}초</summary>
-          <p>
-            게시판 검색 {stats.boards}회 · 학교 검색으로 읽은 자료 {stats.pages}건
-          </p>
-          <p>
-            Gemini 요청 {stats.modelCalls}회 · Tavily 요청 {stats.webCalls}회
-            {stats.tokens && " · 보고된 사용량 " + stats.tokens.toLocaleString() + " 토큰"}
-          </p>
-          {(stats.embedding || stats.passages) && <p>
-            {stats.embedding === "local" ? "키워드 + 로컬 의미 검색" : "키워드 검색"}
-            {stats.embedding === "fallback" && " · 의미 검색을 사용할 수 없었어요"}
-            {stats.passages !== undefined && " · 검토용 구절 " + stats.passages + "개"}
-          </p>}
-          {stats.review && stats.review.total>0 && <p>
-            AI 초안 {stats.review.total}개 항목 중 {stats.review.kept}개에 근거를 연결했어요.
-            {stats.review.filtered > 0 && " " + stats.review.filtered + "개 항목에서 확인되지 않은 내용을 뺐어요."}
-          </p>}
-          {stats.review && stats.review.filled>0 && <p>빠진 항목 {stats.review.filled}개를 같은 공식 페이지에서 찾아 덧붙였어요.</p>}
-          {stats.completion && <p>
-            {stats.completion.state==="verified" ? "질문에 필요한 값을 공지 원문과 대조해 추가 AI 호출을 생략했어요."
-              : stats.completion.missing>0
-              ? "질문에서 빠진 항목 "+stats.completion.missing+"개 중 "+stats.completion.filled+"개를 원문에서 확인했어요."
-              : stats.completion.state==="done" ? "AI가 추가로 확인할 항목을 찾지 못했어요."
-              : stats.completion.state==="incomplete" && !stats.completion.recovered ? "추가로 확인할 수 있는 답을 찾지 못했어요." : ""}
-            {stats.completion.searched && " 학교 게시판을 한 번 더 검색했어요."}
-            {stats.completion.state==="stopped" && " 누락 항목 검사를 마치지 못해 확인된 내용만 표시했어요."}
-            {stats.completion.recovered && " 공식 공지의 일치하는 문구 "+stats.completion.recovered+"건을 다시 찾아 표시했어요."}
-          </p>}
-          {stats.timings && <p>학교 답변 준비 {(stats.timings.school/1000).toFixed(1)}초 · 추가 조사 {(stats.timings.agency/1000).toFixed(1)}초
-            <br/>전체 시간 중 AI 응답 대기 {(stats.timings.model/1000).toFixed(1)}초{stats.reused ? " · 저장된 공지 재사용 "+stats.reused+"회" : ""}</p>}
-          {!!stats.filesSkipped && <p>게시글 본문에서 필요한 항목을 확인해 첨부파일 {stats.filesSkipped}개는 열지 않았어요.</p>}
-          {stats.pdfTextOnly && <p>PDF {stats.pdfTextOnly}건에서 텍스트를 검색했어요. 이미지 속 날짜와 자격은 관련 질문을 받을 때 분석해요.</p>}
-          {stats.recentRequests!==undefined && <p>마지막 호출 판단 시점 기준 · 이 앱의 최근 60초 요청 {stats.recentRequests}/15회</p>}
-          {stats.modelNotice && <p>{stats.modelNotice}</p>}
-          {stats.reusedLists && <p>이번 질문에서 확인한 게시판 목록을 {stats.reusedLists}회 다시 활용했어요.</p>}
-          {stats.reusedAI && <p>이전 AI 판단 {stats.reusedAI}건을 재사용했어요. 인용은 매번 원문과 대조해요.</p>}
-          {stats.external && <p>외부 기관 조사 · {stats.external.decision} · 관련 자료 {stats.external.pages}건</p>}
-          {stats.extraSearches?.map((entry,i)=><p key={i}>추가 조사 {i+1} · {entry}</p>)}
-        </details>
       )}
     </section>
   );

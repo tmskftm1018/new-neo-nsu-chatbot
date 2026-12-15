@@ -843,13 +843,6 @@ textarea {
   border-radius: 18px;
   font-weight: 550;
 }
-.answer-tools details {
-  padding: 10px 0;
-  border-top: 1px solid var(--border);
-}
-.answer-tools details p {
-  margin-top: 4px;
-}
 .answer-tools {
   min-width: 0;
   padding-bottom: 20px;
@@ -879,6 +872,14 @@ textarea {
   font-size: 13px;
   font-weight: 650;
 }
+.proof-grid { margin: 0 0 18px; overflow-wrap: anywhere; }
+.proof-grid h4 { font-size: 14px; color: var(--accent); margin: 0 0 8px; }
+.proof-grid dl { margin: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.proof-grid dl > div { display: grid; grid-template-columns: 34% minmax(0, 1fr); }
+.proof-grid dl > div + div { border-top: 1px solid var(--border); }
+.proof-grid dt, .proof-grid dd { margin: 0; padding: 9px 10px; font-size: 14px; line-height: 1.55; }
+.proof-grid dt { background: var(--quiet); font-weight: 650; }
+.proof-grid small { color: var(--muted); }
 .app-layout .proof blockquote {
   margin: 8px 0 15px;
   border-color: var(--accent);

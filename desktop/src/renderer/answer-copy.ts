@@ -54,9 +54,27 @@ export function noteCopy(text: string) {
     .replace(/보류했어요/g, "확인할 수 없었어요");
 }
 
-const importantNote = /같은 항목에 대한 안내가 달라|첨부 파일 대신 안내 화면|이미지로 된 안내|학교가 전달한 메뉴|확정하지 못했어요|보류했어요|공식 원문으로 확인하지 못한 항목|(?:상대 날짜|마감 시각)(?:를|은) 확인할 수 없어요|원래 게시일이 없어서|추가 검증을 마치지/;
+const importantNote = /같은 항목에 대한 안내가 달라|첨부 파일 대신 안내 화면|이미지로 된 안내|학교가 전달한 메뉴|확정하지 못했어요|보류했어요|공식 원문으로 확인하지 못한 항목|(?:상대 날짜|마감 시각)(?:를|은) 확인할 수 없어요|원래 게시일이 없어서|추가 검증을 마치지|저장된 자료를 사용|본문 미확인|첨부파일은 열지 않았|글자를 정확히 확인하기 어려워|일부 .{0,24}확인하지 못했어요/;
 const contextNote = /^(?:샘플 자료|사용자 제공 카카오톡|공식 공지의 관련 문구를 직접 발췌)/;
 const failureNote = /응답하지|연결하지|연결할 수 없|본문을 읽지 못|시간이 초과|API 키|사용량|(?:사용|요청) 한도|읽기에 실패|요청이 처리되지|설정한 Gemini 모델/;
+
+// A matching title is a navigation hint only. Never promote it to evidence.
+export function relatedGuide(result: CampusInfoResult) {
+  if (result.sections.length || result.followUp || result.agencyGuide || !result.question ||
+      !result.notes.some(n => n.includes("인용으로 확인된 답변")) ||
+      result.notes.some(n => failureNote.test(n) || /개인 |충돌|기관별|같은 항목에 대한 안내가 달라/.test(n))) return;
+  const terms = (result.question.match(/[가-힣]{3,}/g) ?? [])
+    .map(term => term.replace(/(?:에서|이나|이랑|하고|은|는|을|를|과|와|나|랑|도|이|가)$/, ""))
+    .filter(t => t.length >= 3 && !/남서울|어디|어떻|어떡|알려|신청|어떤|언제|공지|확인|안내|가능|관련|있어|방법|학생들|학교|찾아/.test(t));
+  const year = result.question.match(/20\d{2}/)?.[0];
+  return result.sources.find(({label, url}) => {
+    const title = label.replace(/\s/g, "");
+    return /^https:\/\/(?:[a-z\d-]+\.)*nsu\.ac\.kr\//i.test(url) && /안내|방법|발급|이용|절차|가이드/.test(title)
+      && (!year || title.includes(year)) && terms.some(t => title.includes(t));
+  });
+}
+
+export const relatedCopy = {title: "관련 학교 안내를 찾았어요", help: "세부 내용은 확인하지 못했어요. 아래에서 학교 안내를 열어볼 수 있어요."};
 
 export function presentNotes(notes: string[], message?: ReturnType<typeof emptyMessage>, schedule?: NoticeSchedule) {
   const remaining = [...new Set(notes)].filter(note => !(schedule && !schedule.start && !schedule.end &&

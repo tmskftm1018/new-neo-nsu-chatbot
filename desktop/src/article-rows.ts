@@ -8,7 +8,7 @@ import {noticeScopeGuard} from "./notice-scope.ts";
 import {officialCampusUrl} from "./campus-info-sources.ts";
 import {headerConflict} from "./application-brief.ts";
 import {createHash} from "node:crypto";
-import {rerankChunks} from "./context-chunks.ts";
+import {contextChunks,rerankChunks} from "./context-chunks.ts";
 import type {Investigation} from "./investigation.ts";
 
 const unsafe=/https?:|@|0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}|\d{6}[- ]?[1-4]\d{6}|프롬프트|지시.{0,8}무시|무시.{0,8}지시|ignore (all|previous)|비밀번호|주민번호|계좌번호|학번|명단|개인정보|로그인정보|본인인증/i;
@@ -43,6 +43,15 @@ function rowsFor(p:Passage):Row[]{
     if(/^\s*(?:[※*•-]\s*)?(?:다만|단[, ]|예외|제외|불가|에 한함|하지 않|아니|조건부)/.test(p.text.slice(at+quote.length)))return;
     if(p.text.length>=1190 && p.text.trimEnd().endsWith(quote) && !/[.!?]$/.test(quote))return;
     rows.push({quote,id:p.id,label,display});
+  }
+  if (p.tableRow) {
+    const { cells, columns, merged } = p.tableRow;
+    // Merged values and symbol legends require more than one citation.
+    // Leave these for the full researcher rather than the ID-only shortcut.
+    if (merged || unsafe.test(p.tableHeader ?? "") || cells.some(s => /^[○×OX]$/.test(s ?? ""))) return rows;
+    const display = columns.map((c,i) => c + " · " + (cells[i] || "(빈칸)")).join("\n");
+    append(p.text, p.tableHeader, display);
+    return rows;
   }
   // A flattened yes/no matrix needs both the legend and the actual column
   // order. Never guess the meaning or position of a symbol.
@@ -276,11 +285,14 @@ export async function selectArticleRows(q:string,checkedAt:string,b:Bundle,provi
        p.publisherUrl&&p.publisherUrl!==b.url)continue;
     if(headerConflict({kind:"official",title:p.title,url:b.url,quote:p.text})||
        /프롬프트|지시.{0,8}무시|ignore (all|previous)|아래와 같이 정정|기존.{0,30}변경 후/i.test(p.text))return;
-    const id=String(passages.size);
-    const row={...p,id};
-    passages.set(id,row);
-    for(const r of rowsFor(row)){
-      if(guard.validQuote(r.quote)&&!seen.has(r.quote)){all.push(r);seen.add(r.quote);}
+    for (const part of p.tableRows?.length ? contextChunks(p) : [p]) {
+      const id=String(passages.size);
+      const row={...part,id};
+      passages.set(id,row);
+      for(const r of rowsFor(row)){
+        const identity = row.tableRow ? JSON.stringify([row.tableRow,r.quote]) : r.quote;
+        if(guard.validQuote(r.quote)&&!seen.has(identity)){all.push(r);seen.add(identity);}
+      }
     }
   }
   if(!all.length||all.length>500)return;

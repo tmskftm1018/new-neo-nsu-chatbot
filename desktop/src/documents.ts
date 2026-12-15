@@ -1,4 +1,5 @@
 import type { Investigation } from "./investigation.ts";
+import { htmlText, htmlVersion, type TableLine, type TableRow } from "./html-tables.ts";
 import { sourceOf,uniqueChunks,rerankChunks } from "./context-chunks.ts";
 import { coverAspects } from "./question-plan.ts";
 import { rankPassages } from "./retrieval.ts";
@@ -46,12 +47,13 @@ function imageType(bytes: Buffer) {
   return undefined;
 }
 
-export type Passage = { tableRows?: {header:string;text:string}[]; tableHeader?:string; id: string; title: string; text: string; url?: string; publisherUrl?: string; fileName?: string; page?: number;
+export type Passage = { tableRows?: TableLine[]; tableRow?: TableRow; tableHeader?:string; id: string; title: string; text: string; url?: string; publisherUrl?: string; fileName?: string; page?: number;
   locator?: string; externalPdf?: boolean; kind: Evidence["kind"]; extraction?: Evidence["extraction"]; ocrDeadlineLines?: string[];
   pdfOcrField?: PdfOcrField; postedAt?: string; modifiedAt?: string; board?: string; admissionOnlineDates?: AdmissionOnlineDates;
   admissionDocumentDate?: AdmissionDocumentDate; admissionSelectionDate?: AdmissionSelectionDate };
 export type DocLink = { id: string; kind: "page"; url: string; label: string; publisherUrl: string };
 export type Bundle = {
+  htmlVersion?: number;
   url: string; title: string; passages: Passage[]; links: DocLink[]; notices: string[];
   admissionPdfUrl?: string; pdfFieldScanSkipped?: boolean; pdfPageCount?: number; pdfScannedPages?: number; pdfReadIssue?: "limit" | "decode-failed"; hangulReadIssue?: HangulIssue;
 };
@@ -281,34 +283,32 @@ export function shouldReadPoster(bundle: Bundle) {
   return caption.length <= 120 || (caption.length <= 480 && /포스터|이미지|그림|아래\s*참[고조]/.test(caption));
 }
 
-// Keep the header separately from each exact, contiguous HTML row. Do not
-// guess column positions for spans or turn non-adjacent cells into a quote.
-function rememberTables($: ReturnType<typeof load>,passages:Passage[]) {
-  let budget=96;
-  for (const table of $("table").toArray().slice(0,20)) {
-    const el=$(table);
-    if(!budget || el.find("table,[rowspan],[colspan]").length) continue;
-    const rows=el.find("tr").toArray();
-    if(rows.length<2) continue;
-    const first=$(rows[0]).children("th,td");
-    if(first.length<2 || first.length>12 || !$(rows[0]).find("th").length) continue;
-    const header=first.toArray().map(cell=>brief($(cell).text())).join(" | ").slice(0,160);
-    for(const r of rows.slice(1,97)){
-      if(!budget || $(r).children("th,td").length!==first.length) continue;
-      const text=brief($(r).text());
-      if(text.length<4 || text.length>440) continue;
-      const parent=passages.find(p=>p.text.includes(text));
-      if(parent) {
-        (parent.tableRows??=[]).push({header,text});
-        budget--;
-      }
+function htmlPassages(body: ReturnType<typeof htmlText>, data: Omit<Passage,"id"|"text">) {
+  const { text, lines } = body;
+  if (!lines.length) return splitPassages(text, data);
+  const result: Passage[] = [];
+  // Keep complete rows together even where the ordinary text splitter
+  // would cut across a row. Short pages still retain the whole parent.
+  let start = 0;
+  while (start < text.length && result.length < 64) {
+    let end = Math.min(start + 1250, text.length);
+    const crossing = lines.find(l => l.start < end && l.start + l.text.length > end);
+    if (crossing) end = crossing.start;
+    else if (end < text.length && text[end] !== " ") {
+      const boundary = text.lastIndexOf(" ", end);
+      if (boundary > start + 840 && !lines.some(l => l.start < boundary && l.start + l.text.length > boundary)) end = boundary;
+      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
     }
+    const tableRows = lines.filter(l => l.start >= start && l.start < end).map(l => ({...l, start:l.start-start}));
+    result.push({ ...data, id:"", text:text.slice(start,end).trimEnd(), ...(tableRows.length ? {tableRows} : {}) });
+    start = text[end] === " " ? end + 1 : end;
   }
+  return result;
 }
 
 export function officialBody(html: string, title: string, url: string): Bundle {
   const $ = load(html);
-  $("script, style, noscript, template, svg, iframe, [hidden]").remove();
+  $("script, style, noscript, template, svg, iframe, [hidden], [aria-hidden=true]").remove();
   const links: DocLink[] = $("a[href]").toArray().flatMap(element => {
     try {
       const label = brief($(element).text());
@@ -316,11 +316,8 @@ export function officialBody(html: string, title: string, url: string): Bundle {
       return label && target && target.href !== url ? [{ id: "", kind: "page", url: target.href, label, publisherUrl: url }] : [];
     } catch { return []; }
   });
-  $("p, li, td, th, div, br, h1, h2, h3, h4, dt, dd").prepend(" ");
-  const body = brief($("body").text());
-  const passages = body ? splitPassages(body, { title, url, kind: "official" }) : [];
-  rememberTables($,passages);
-  return { title, url, passages, links, notices: [] };
+  const passages = htmlPassages(htmlText($, $("body")), { title, url, kind: "official" });
+  return { title, url, passages, links, notices: [], htmlVersion };
 }
 
 export const reader: Reader = {
@@ -348,7 +345,7 @@ export const reader: Reader = {
       }
       if (!/html|text|xhtml/i.test(main.type)) return null;
       const $ = loadBuffer(main.bytes, { encoding: { transportLayerEncodingLabel: /charset\s*=\s*["']?([^;"'\s]+)/i.exec(main.type)?.[1] } });
-      $("script, style, noscript, template, svg, iframe, nav, [role=navigation], [hidden]").remove();
+      $("script, style, noscript, template, svg, iframe, nav, [role=navigation], [hidden], [aria-hidden=true]").remove();
       const documentTitle = [$("meta[property='og:title']").attr("content"), $("title").first().text(), $("h1").first().text()]
         .map(value => brief(value ?? "")).find(Boolean)?.slice(0, 200);
       bundle.title = documentTitle ?? bundle.title;
@@ -357,10 +354,9 @@ export const reader: Reader = {
       const article = $("#userSub, #contentUser .sub_layout_user, .board-view, .board_view").filter((_, element) => $(element).text().trim().length > 20).first();
       const root = article.length ? article : $("main, article, [role=main], #contents, #content, .board-view, .board_view").filter((_, element) => $(element).text().trim().length > 160).first();
       const body = root.length ? root : $("body");
-      body.find("p,li,td,th,div,section,h1,h2,h3,dt,dd,br").prepend(" ");
       const content = { title: bundle.title, url: main.url, kind } as const;
-      bundle.passages = splitPassages(`${documentTitle ?? ""} ${body.text()}`, content);
-      rememberTables($,bundle.passages);
+      bundle.passages = htmlPassages(htmlText($, body, documentTitle), content);
+      bundle.htmlVersion = htmlVersion;
       if (root.length) bundle.passages.push(...splitPassages($("footer").text(), content));
       const seen = new Set<string>();
       const attachments: { url: string; label: string; score: number }[] = [];
@@ -487,6 +483,19 @@ export function checkRef(ref: EvidenceRef | null | undefined, passages: Map<stri
     (/^\d/.test(fragment) && /\d$/.test(body.slice(0,offset))) ||
     (fragment.startsWith("가능") && body[offset-1]==="불")) return undefined;
   const { title, url, page, fileName, locator, publisherUrl, kind, extraction, externalPdf, postedAt, modifiedAt, pdfOcrField } = passage;
+  // Helpers can also cite an unsplit parent. Reject cross-row joins and
+  // ambiguous repeated quotations instead of assigning the first header.
+  let tableRow = passage.tableRow;
+  if (passage.tableRows?.length) {
+    const at = passage.text.indexOf(quote);
+    const matches = passage.tableRows.filter(t => t.grid && t.start < at+quote.length && at < t.start+t.text.length);
+    if (matches.length) {
+      if (at < 0 || matches.length !== 1 || !matches[0].text.includes(quote) ||
+          passage.text.lastIndexOf(quote) !== at) return;
+      tableRow = matches[0].grid;
+    }
+  }
   return { title, url, page, fileName, locator, publisherUrl, kind, extraction, externalPdf, postedAt, modifiedAt,
+    ...(tableRow ? {tableRow} : {}),
     pdfOcrField: quote === passage.text ? pdfOcrField : undefined, quote, translation: ref.translation || undefined };
 }

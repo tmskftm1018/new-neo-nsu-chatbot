@@ -21,7 +21,7 @@ export function uniqueProofs(values: Evidence[]) {
   return [
     ...new Map(
       values.map((e) => [
-        JSON.stringify([e.url, e.publisherUrl, e.fileName, e.page, e.locator, normalized(e.quote)]),
+        JSON.stringify([e.url, e.publisherUrl, e.fileName, e.page, e.locator, e.tableRow, normalized(e.quote)]),
         e,
       ]),
     ).values(),
@@ -85,6 +85,38 @@ export function conflictingProofs(proofs: Evidence[], passages: Map<string, Pass
   return [];
 }
 
+// A whole row can contain two valid prices or deadlines. When one column
+// is explicitly named, reject a neighbouring cell's number or exact value.
+function columnContext(heading: string, part: string, proof: Evidence): string | undefined {
+  const grid = proof.tableRow;
+  if (!grid) return proof.quote;
+  const compact = (v:string) => normalized(v).replace(/[\s,]/g,"");
+  const claim = compact(heading + " " + part);
+  const named = grid.columns.flatMap((column,i) => {
+    const last = compact(column.split(" / ").at(-1) ?? "");
+    return last.length >= 2 && !/^\d+열$/.test(last) && claim.includes(last) ? [i] : [];
+  });
+  if (named.length !== 1) return proof.quote;
+  const index = named[0];
+  const value = compact(grid.cells[index] ?? "");
+  if (!value) return;
+  const answer = compact(part);
+  const numbers = (s:string): string[] => s.match(/\d+(?:\.\d+)?/g) ?? [];
+  const allowed = numbers(value);
+  const consistent = grid.cells.every((cell,i) => {
+    if (i === index || !cell || (i === 0 && /^(구분|종류|분류|항목|대상|학년|학과명)$/.test(grid.columns[0]))) return true;
+    const other = compact(cell);
+    if (other.length >= 2 && answer.includes(other) && !value.includes(other)) return false;
+    return numbers(other).every(n => !numbers(answer).includes(n) || allowed.includes(n));
+  });
+  if (!consistent) return;
+  // Use the verified header as comparison context only for an intact
+  // row. Never add it to the quotation stored or displayed to the reader.
+  const whole = grid.cells.filter(Boolean).join(" ");
+  if (proof.quote !== whole || grid.merged || index === 0) return proof.quote;
+  return grid.columns[index] + " " + whole;
+}
+
 // Multi-sentence responses cannot borrow a number from one quote and
 // permission, subject or method from another. Preserve complete sentences
 // only when they stand on their own. Never drop an exception or comparison.
@@ -95,8 +127,16 @@ export function reviewText(heading: string, text: string, proofs: Evidence[], pa
     .filter(Boolean);
   const kept: string[] = [];
   const used: Evidence[] = [];
+  const comparisons: Evidence[] = [];
   for (const part of parts) {
-    const proof = proofs.find((p) => groundedText(heading, part, [p]));
+    const proof = proofs.find(p => {
+      const quote = columnContext(heading,part,p);
+      if (!quote) return false;
+      const context = quote === p.quote ? p : {...p,quote};
+      if (!groundedText(heading,part,[context])) return false;
+      comparisons.push(context);
+      return true;
+    });
     if (!proof) {
       if (
         !partial ||
@@ -113,7 +153,7 @@ export function reviewText(heading: string, text: string, proofs: Evidence[], pa
   if (!kept.length || (kept.length !== parts.length && kept.some((part, i) => part !== parts[i]))) return;
   const evidence = uniqueProofs(used);
   const answer = kept.join(" ");
-  if (!groundedText(heading, answer, evidence)) return;
+  if (!groundedText(heading, answer, uniqueProofs(comparisons))) return;
   return { section: { heading, text: answer, evidence }, trimmed: parts.length - kept.length };
 }
 

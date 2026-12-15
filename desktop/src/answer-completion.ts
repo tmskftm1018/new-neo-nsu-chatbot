@@ -164,7 +164,7 @@ function material(bundles:Bundle[],query:string){
   // Keep the exact parent passage for checkRef. The model can select a row
   // by ID without reproducing punctuation or joining words in a Korean label.
   const choices=new Map<string,{id:string;quote:string}>();
-  const rows=[...passages.values()].map(({id,title,text,page,tableHeader,fileName})=>{
+  const rows=[...passages.values()].map(({id,title,text,page,tableHeader,tableRow,fileName})=>{
     let end=0;
     const fragments:string[]=[];
     if(!page&&!fileName&&!tableHeader&&!/\[r\d+\]/i.test(text))for(const quote of sourceLines(text)){
@@ -179,7 +179,8 @@ function material(bundles:Bundle[],query:string){
       fragments.push(text.slice(end,at),"["+name+"]",quote);
       end=at+quote.length;
     }
-    return {id,title:redact(title),text:redact(fragments.join("")+text.slice(end)),page,tableHeader:tableHeader&&redact(tableHeader)};
+    return {id,title:redact(title),text:redact(fragments.join("")+text.slice(end)),page,tableHeader:tableHeader&&redact(tableHeader),
+      tableRow:tableRow && JSON.parse(JSON.stringify(tableRow,(_,v)=>typeof v==="string"?redact(v):v))};
   });
   return {passages,rows,safe,choices};
 }

@@ -1,4 +1,5 @@
 import { noticeScopeGuard } from "./notice-scope.ts";
+import { htmlVersion } from "./html-tables.ts";
 import { titleMatches } from "./semantic-search.ts";
 import { titleText } from "./vector-format.ts";
 import { alternateTopic, gapScore, gapsFor } from "./investigation.ts";
@@ -269,7 +270,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
   async function readOne(catalog: Catalog, board: Board, id: number, signal: AbortSignal, entry?: NsuEntry, live?: NsuEntry, run?:Investigation, methodOnly=false, acceptsBody?:Reader["acceptsBody"]) {
     const key = keyOf({ boardId: board.id, id });
     const prior = catalog.details[key];
-    if (entry && prior?.document && (!prior.textOnlyScans || methodOnly) && prior.document.entry.title===entry.title && prior.document.entry.posted===entry.posted &&
+    if (entry && prior?.document && prior.document.bundle.htmlVersion===htmlVersion && (!prior.textOnlyScans || methodOnly) && prior.document.entry.title===entry.title && prior.document.entry.posted===entry.posted &&
         (entry.attachments===undefined || entry.attachments===prior.document.attachments) &&
         recentEnough(prior, entry, live && reusableVersion(board,live,prior.document)?revalidatedFor:freshFor)) {
       if(run) {

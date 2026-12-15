@@ -9,18 +9,37 @@ export const sourceOf = new WeakMap<Passage, { text: string; offset: number }>()
 export function contextChunks(row: Passage): Passage[] {
   const { tableRows, ...source } = row;
   if (row.extraction || row.kind !== "official") return [source];
-  const table = (tableRows ?? []).filter((t) => row.text.includes(t.text));
+  const table = (tableRows ?? []).filter(t => t.grid && row.text.startsWith(t.text, t.start));
   function slice(text: string, start: number, tableHeader?: string) {
     const chunk = { ...source, text, tableHeader };
     sourceOf.set(chunk, { text: row.text, offset: row.text.indexOf(text, start) });
     return chunk;
   }
-  const snippets: Passage[] = table.map((t) => slice(t.text, 0, t.header));
-  if (row.text.length <= 540) {
-    if (!table.length) return [source];
-    const remainder = table.reduce((s, t) => s.replace(t.text, ""), row.text);
-    return remainder.trim() === table[0].header.replaceAll(" | ", " ") ? snippets : [...snippets, source];
+  const snippets: Passage[] = [];
+  if (table.length) {
+    let cursor = 0;
+    function narrative(end: number) {
+      const text = row.text.slice(cursor, end).trim();
+      if (!text) return;
+      const start = row.text.indexOf(text, cursor);
+      for (const chunk of contextChunks({...source, text})) {
+        sourceOf.set(chunk, {text:row.text, offset:start+(sourceOf.get(chunk)?.offset ?? 0)});
+        snippets.push(chunk);
+      }
+    }
+    for (const t of table) {
+      narrative(t.start);
+      if (!t.heading) {
+        const chunk = slice(t.text, t.start, t.header);
+        chunk.tableRow = t.grid;
+        snippets.push(chunk);
+      }
+      cursor = t.start + t.text.length;
+    }
+    narrative(row.text.length);
+    return snippets;
   }
+  if (row.text.length <= 540) return [source];
   const points = [
     ...row.text.matchAll(
       /(?<=[가-힣][.!?。])\s+|\s+(?=[○●■◆▶□•]|[가나다라마바사아자차카타파하]\.\s+|\d{1,2}[.)]\s+[가-힣]|(?:신청|접수|제출|지원)\s*(?:기간|대상|방법|자격|서류)\s*[:：])/g,
@@ -49,7 +68,7 @@ export function contextChunks(row: Passage): Passage[] {
       }
     }
     const text = row.text.slice(start, end).trim();
-    if (text && !table.some((t) => t.text.includes(text))) snippets.push(slice(text, start));
+    if (text) snippets.push(slice(text, start));
     if (end >= row.text.length) break;
     if (forced) {
       const space = row.text.indexOf(" ", end - 100);
@@ -72,6 +91,7 @@ export function uniqueChunks(rows: Passage[]) {
       row.fileName,
       row.extraction,
       row.tableHeader,
+      row.tableRow,
       row.text,
     ]);
     if (!unique.has(key)) unique.set(key, row);
@@ -80,7 +100,8 @@ export function uniqueChunks(rows: Passage[]) {
 }
 
 const embedText = (p: Passage) =>
-  [p.title.slice(0, 48), p.tableHeader?.slice(0, 60), p.text].filter(Boolean).join(" ").slice(0, 340);
+  [p.title.slice(0, 48), p.tableRow?.caption, p.tableHeader?.slice(0, 90),
+    p.tableRow?.merged?.map(m=>m.value).join(" ").slice(0,60), p.text].filter(Boolean).join(" ").slice(0, 340);
 export async function rerankChunks(rows: Passage[], query: string, hints: string, semantic?: SemanticSearch) {
   const ordered = rankPassages(rows, query, hints);
   if (!semantic || ordered.length < 2) return ordered;

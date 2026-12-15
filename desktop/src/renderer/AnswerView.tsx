@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { relatedGuide, relatedCopy } from "./answer-copy.ts";
 import { eligibility, scores } from "../contracts.ts";
 import type { AgencyGuide, CampusInfoResult, Evidence, NoticeResult } from "../contracts.ts";
 
@@ -48,12 +49,13 @@ function AnswerHeader({ title, checkedAt, scope }: { title: string; checkedAt: s
 
 function EvidenceButtons({ items, choose }: { items: Evidence[]; choose: Choose }) {
   const unique = [...new Map(items.map(item => [JSON.stringify([item.kind, item.title, item.url, item.publisherUrl,
-    item.fileName, item.page, item.locator, item.quote, item.extraction]), item])).values()];
+      item.fileName, item.page, item.locator, item.quote, item.extraction, item.tableRow]), item])).values()];
   if (!unique.length) return null;
   return <div className="answer-evidence">
     {unique.map((evidence, index) => <button key={index} className="evidence-button" title={evidence.title} aria-label={(evidence.page? "PDF "+evidence.page+"쪽 근거 보기" : "근거 보기")+" · "+evidence.title+(unique.length>1?" · "+(index+1):"")} onClick={() => choose(evidence)}>
       <Icon name="page" />
-      <span>{evidence.page ? `PDF ${evidence.page}쪽 근거 보기` :
+        <span>{evidence.tableRow ? "표 "+evidence.tableRow.table+" · "+evidence.tableRow.row+"행 보기" :
+          evidence.page ? `PDF ${evidence.page}쪽 근거 보기` :
         evidence.locator ? "첨부 문서 근거 보기" : evidence.extraction === "ocr" ? "이미지 근거 보기" :
           evidence.kind === "user" ? "보낸 자료 보기" : "근거 보기"}</span>
       {unique.length > 1 && <span className="evidence-label">{index+1}. {evidence.title}</span>}
@@ -91,13 +93,6 @@ function AnswerNotes({ notes }: { notes: string[] }) {
   return notes.length ? <div className="answer-notice"><Icon name="info" /><div>
     {notes.map(note => <p key={note}>{note}</p>)}
   </div></div> : null;
-}
-
-function ResearchDetails({ notes: details }: { notes: string[] }) {
-  return details.length > 0 && <details className="answer-details">
-    <summary>자료를 확인한 과정 <span>{details.length}개</span></summary>
-    <ul>{details.map((note, index) => <li key={index}>{note}</li>)}</ul>
-  </details>;
 }
 
 function Conditions({ result, choose }: { result: NoticeResult; choose: Choose }) {
@@ -181,7 +176,6 @@ export function NoticeAnswer({ result, choose, open }: { result: NoticeResult; c
       </dl>
       <p>비교한 {checked}개 중 {result.items.filter(item => item.status === "supported").length}개가 원문과 일치해요. 이 비율은 답변이 맞을 확률을 뜻하지 않아요.</p>
     </details>}
-    <ResearchDetails notes={notes.details} />
   </section>;
 }
 
@@ -194,8 +188,12 @@ export function CampusAnswer({ result, choose, open, followUp }: {
   const sharedTimeNote=Boolean(comparison && allTimesMissing(sections.map(section=>section.period)));
   const evidenceForDates = isDates ? sections.flatMap(section => section.evidence) : [];
   const empty = !sections.length && !result.followUp;
-  const message = empty && !result.agencyGuide ? emptyMessage(result.notes) : undefined;
-  const notes = presentNotes(result.notes, message);
+  const related = relatedGuide(result);
+  const primary = related ?? (result.sources.length === 1 && sections.length && /안내|가이드/.test(result.sources[0].label)
+    && sections.every(s => s.evidence.some(e => (e.publisherUrl ?? e.url) === result.sources[0].url)) ? result.sources[0] : undefined);
+  const remaining = result.sources.filter(s => s.url !== primary?.url);
+  const message = related ? relatedCopy : empty && !result.agencyGuide ? emptyMessage(result.notes) : undefined;
+  const notes = presentNotes(related ? result.notes.filter(n => !n.startsWith("공식 원문으로 확인하지 못한 항목")) : result.notes, message);
   const agencyFirst = Boolean(result.agencyGuide && sections.length && sections.every(s=>s.heading==="공식 이미지 안내"));
   const List = format === "steps" ? "ol" : "ul";
   const sectionBody = (section: CampusInfoResult["sections"][number]) => <>
@@ -213,7 +211,7 @@ export function CampusAnswer({ result, choose, open, followUp }: {
   return <section className="results answer-view" aria-label="학교 질문 답변">
     <AnswerHeader title={result.title} checkedAt={result.checkedAt} scope={result.scopeLabel} />
     <AnswerNotes notes={notes.intro} />
-    {message && <EmptyAnswer {...message} />}
+    {message && !related && <EmptyAnswer {...message} />}
     {agencyFirst && <AgencyAnswer guide={result.agencyGuide} choose={choose} only/>}
     {comparison && <div className="comparison-lead"><Icon name="calendar"/><div>{comparison}{sharedTimeNote && <small>두 일정 모두 시작·마감 시각은 확인할 수 없어요.</small>}</div></div>}
     {isDates ? <div className="answer-surface">
@@ -228,6 +226,11 @@ export function CampusAnswer({ result, choose, open, followUp }: {
       <div className={format === "comparison" && sections.length > 1 ? "answer-comparison" : "answer-surface answer-rows"}>
         {sections.map((section, index) => <article className="answer-row" key={index}><h3>{section.heading}</h3>{sectionBody(section)}</article>)}
       </div>)}
+    {primary && <section className="answer-surface answer-guide-pages">
+      <h3>{related ? relatedCopy.title : "학교 공식 안내"}</h3>
+      {related && <p>{relatedCopy.help}</p>}
+      <ul><li><button onClick={() => open(primary.url)}><span>{primary.label}</span><span>원문 열기 ↗</span></button></li></ul>
+    </section>}
     {!agencyFirst && <AgencyAnswer guide={result.agencyGuide} choose={choose} only={empty}/>}
     <AnswerNotes notes={notes.limits} />
     {result.followUp && <div className="answer-followup">
@@ -241,10 +244,9 @@ export function CampusAnswer({ result, choose, open, followUp }: {
         </button>
       </li>)}</ul>
     </section>}
-    {result.sources.length > 0 && <details className="answer-details answer-sources" open={empty && !result.agencyGuide}>
-      <summary>{result.agencyGuide?"확인한 학교 자료":"확인한 공식 자료"} <span>{result.sources.length}건</span></summary>
-      <ul>{result.sources.map(source => <li key={source.url}><button onClick={() => open(source.url)}>{source.label}<span className="desktop-only-arrow" aria-hidden="true"> ↗</span></button></li>)}</ul>
+    {remaining.length > 0 && <details className="answer-details answer-sources" open={empty && !result.agencyGuide && !related}>
+      <summary>{related ? "함께 살펴본 자료" : result.agencyGuide?"확인한 학교 자료":"확인한 공식 자료"} <span>{remaining.length}건</span></summary>
+      <ul>{remaining.map(source => <li key={source.url}><button onClick={() => open(source.url)}>{source.label}<span className="desktop-only-arrow" aria-hidden="true"> ↗</span></button></li>)}</ul>
     </details>}
-    <ResearchDetails notes={notes.details} />
   </section>;
 }

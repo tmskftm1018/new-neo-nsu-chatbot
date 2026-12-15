@@ -1,4 +1,5 @@
 import type { HistoryItem, NoticeResult } from "../contracts.ts";
+import { relatedGuide, relatedCopy } from "./answer-copy.ts";
 import { claimCopy, labels, noteCopy, scheduleCopy, emptyMessage, sectionText } from "./answer-copy.ts";
 
 export function shareText(item: HistoryItem) {
@@ -7,10 +8,12 @@ export function shareText(item: HistoryItem) {
     result.title,
     "자료 확인 " + new Date(result.checkedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (한국 시간)",
   ];
+  const related = result.kind === "campus-info" ? relatedGuide(result) : undefined;
   if (result.kind === "campus-info") {
     for (const section of result.sections) lines.push(section.heading + " · " + sectionText(section));
     if (result.followUp) lines.push(result.followUp);
-    if (!result.agencyGuide && !result.sections.length && !result.followUp)
+    if (related) lines.push(relatedCopy.title, relatedCopy.help);
+    else if (!result.agencyGuide && !result.sections.length && !result.followUp)
       lines.push(emptyMessage(result.notes).title);
   } else {
     const period = result.schedule;
@@ -52,7 +55,8 @@ export function shareText(item: HistoryItem) {
   );
   if (result.kind === "campus-info" && !sources.size)
     for (const link of result.sources) sources.add(link.label + " · " + link.url);
-  lines.push(...result.notes.filter((n) => /샘플|못했|없어|사용자 제공|보류|공식 원문으로 확인하지 못한 항목|직접 발췌|일시적으로 응답하지|첨부파일은 열지/.test(n)).map(noteCopy));
+  lines.push(...result.notes.filter(n => !related || !/인용으로 확인된 답변|공식 원문으로 확인하지 못한 항목/.test(n))
+    .filter((n) => /샘플|못했|없어|사용자 제공|보류|공식 원문으로 확인하지 못한 항목|직접 발췌|일시적으로 응답하지|첨부파일은 열지/.test(n)).map(noteCopy));
   if (sources.size) lines.push("", "공식 자료", ...sources);
   return lines.join("\n");
 }

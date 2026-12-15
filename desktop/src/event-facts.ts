@@ -1,4 +1,5 @@
 import type { CampusCatalog } from "./campus-catalog.ts";
+import { contextChunks } from "./context-chunks.ts";
 import type { Bundle } from "./documents.ts";
 import type { CampusInfoResult, NoticeInput } from "./contracts.ts";
 import { campusPostingTime } from "./campus-dates.ts";
@@ -116,7 +117,8 @@ function rows(b:Bundle) {
     if(p.kind!=="official"||p.extraction||p.fileName||p.page||p.url!==b.url||p.title!==b.title||
       (p.publisherUrl&&p.publisherUrl!==b.url))continue;
     // Keep each source row intact, including conditions, negation and units.
-    for(const text of sourceLines(p.text)){
+    const parts = p.tableRows?.length ? contextChunks(p).filter(c => !c.tableRow) : [p];
+    for(const text of parts.flatMap(c => sourceLines(c.text))){
       if(safety.test(text)||(p.text.length>=1190 && p.text.trimEnd().endsWith(text) && !/[.!?]$/.test(text)))continue;
       lines.add(text);
     }

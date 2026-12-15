@@ -37,7 +37,8 @@ export function rankPassages(rows: Passage[], query: string, hints = "") {
   const df = keys.map(() => 0);
   let total = 0;
   const docs = rows.map((row) => {
-    const text = compact((row.tableHeader ?? "")+" "+row.text);
+    const text = compact([row.tableRow?.caption,row.tableHeader,
+      ...new Set(row.tableRow?.merged?.map(m => m.value)),row.text].filter(Boolean).join(" "));
     const title = compact(canonicalTerm(row.title) + " " + (row.fileName ?? ""));
     total += text.length;
     const tf = keys.map((key, i) => {

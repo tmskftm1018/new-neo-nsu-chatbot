@@ -51,7 +51,7 @@ test("비교, 연장, 학기 지정, 다른 업무, 복수 제도, 교내 질문
 test("목록에서 같은 버전이 확인된 본문만 장시간 재사용하고 수정·불완전·기간 경과 시 새로 읽음", async () => {
   const path = await mkdtemp(join(tmpdir(), "neo-reuse-"));
   try {
-    for (const kind of ["same", "modified", "title", "incomplete", "expired", "missingTimestamp"]) {
+    for (const kind of ["same", "oldHtml", "modified", "title", "incomplete", "expired", "missingTimestamp"]) {
       const entry = row(latest);
       const live = { ...entry };
       if (kind === "modified") live.modified = "2026-12-10 11:12:15";
@@ -70,6 +70,7 @@ test("목록에서 같은 버전이 확인된 본문만 장시간 재사용하�
         imagesRead: 0,
         retryAttachments: kind === "incomplete",
       };
+      if (kind === "oldHtml") delete document.bundle.htmlVersion;
       const fetchedAt = new Date(Date.now() - (kind === "expired" ? 25 : 2) * 3600000).toISOString();
       await writeFile(
         join(path, "nsu-notices.json"),

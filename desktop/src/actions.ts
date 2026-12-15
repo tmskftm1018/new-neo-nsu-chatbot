@@ -306,7 +306,15 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       if (schedule) return finish(schedule);
       const latest = await readLatestScopedNotices(campus, input, signal);
       if (latest) return finish(latest);
-      if (!isNoticeRequest(input)) return finish(await runCampusInfo(guides, providers, input.text, signal, undefined, campus, run));
+      if (!isNoticeRequest(input)) {
+        const info = await runCampusInfo(guides, providers, input.text, signal, undefined, campus, run);
+        if (stats.completion?.state === "verified") {
+          signal.throwIfAborted();
+          timings.school = Date.now() - started;
+          return save(info, false, turn);
+        }
+        return finish(info);
+      }
       const result = await runNotice(reader, providers, input, signal, undefined, {
         search: (query, abort, _scope, options) => campus.search(query, abort, input.kind === "text" ? input.text : query, options),
         direct: async (url, abort) => {

@@ -42,6 +42,19 @@ function EvidencePane({ evidence, open, preview, close }: { evidence: Evidence; 
       {evidence.url && <p className="source-site">{(evidence.publisherUrl || evidence.url).split("/")[2]}</p>}
       <div className="quote-label">{evidence.extraction?"자동 인식 문구":"답변에 사용한 구절"}</div>
       <blockquote>{evidence.quote}</blockquote>
+      {evidence.tableRow && <section className="proof-grid" aria-label="인용한 표의 열별 내용">
+        <h4>{evidence.tableRow.caption || "표 " + evidence.tableRow.table} · {evidence.tableRow.row}행</h4>
+        <dl>{evidence.tableRow.columns.map((label,i) => {
+          const row = evidence.tableRow!;
+          const merged = row.merged?.find(m => m.column === i+1);
+          return <div key={i}>
+            <dt>{label}</dt>
+            <dd>{(row.cells[i] ?? merged?.value) || <small>빈칸</small>}
+              {merged && <small> ({merged.fromRow}행 {merged.fromColumn}열과 병합)</small>}
+            </dd>
+          </div>;
+        })}</dl>
+      </section>}
       {evidence.translation && <p className="translation"><strong>한국어 번역</strong><br />{evidence.translation}</p>}
       <div className="proof-actions">
         {evidence.locator && evidence.publisherUrl && evidence.publisherUrl !== evidence.url &&

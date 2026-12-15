@@ -1,0 +1,280 @@
+[
+  {
+    "id": "R01",
+    "category": "도서관",
+    "q": "남서울대 도서관 2026년 1학기 운영안내에서 대출실·자료실과 자유열람실2의 평일 이용 시간은 각각 몇 시부터 몇 시야?",
+    "facts": [
+      "대출실·자료실 09:00~20:00",
+      "자유열람실2 06:00~24:00"
+    ],
+    "source": "https://nsulib.nsu.ac.kr/bbs/content/1_22172?subject_code=1&mId=105070100",
+    "plain": {
+      "ms": 1062,
+      "waitMs": 0,
+      "tokens": 169,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "WW",
+      "note": "자료실 종료를 21시, 열람실 시작을 08시로 제시"
+    },
+    "neo": {
+      "ms": 14100,
+      "waitMs": 5388,
+      "tokens": 7206,
+      "status": [
+        200,
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "MM",
+      "note": "시험 기간 공지를 찾았고 평소 운영 공지는 누락"
+    }
+  },
+  {
+    "id": "R02",
+    "category": "장학",
+    "q": "남서울대가 안내한 2026년 통영시 대학생 학자금 이자 지원은 어느 기간에 발생한 이자이고 접수는 언제 몇 시에 마감했어?",
+    "facts": [
+      "1월 1일~6월 30일",
+      "9월 23일 17시"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=103435",
+    "plain": {
+      "ms": 1757,
+      "waitMs": 16,
+      "tokens": 322,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "MM",
+      "note": "일반적인 마감 시각만 안내"
+    },
+    "neo": {
+      "ms": 2140,
+      "waitMs": 1,
+      "tokens": 973,
+      "status": [
+        200
+      ],
+      "link": true,
+      "citations": 2,
+      "grade": "CC",
+      "note": "이자 발생 기간과 마감 시각 모두 확인"
+    }
+  },
+  {
+    "id": "R03",
+    "category": "장학",
+    "q": "남서울대 2026년 아산시 미래장학회 4차 산업 인재 육성 장학생은 몇 명을 선발하고 신청 기간은 언제부터 언제까지야?",
+    "facts": [
+      "15명",
+      "5월 11~15일"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=189&board_content_id=100235",
+    "plain": {
+      "ms": 1502,
+      "waitMs": 15,
+      "tokens": 258,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "MM",
+      "note": "학교와 장학회 문의를 권유"
+    },
+    "neo": {
+      "ms": 2636,
+      "waitMs": 14,
+      "tokens": 752,
+      "status": [
+        200
+      ],
+      "link": true,
+      "citations": 2,
+      "grade": "CC",
+      "note": "선발 인원과 신청 기간 모두 확인"
+    }
+  },
+  {
+    "id": "R04",
+    "category": "일반",
+    "q": "남서울대 2026년 외국인 유학생과 함께 성장하는 수업 교수법 세미나는 회차별 모집 인원이 몇 명이고 장소는 어디야?",
+    "facts": [
+      "회차별 40명",
+      "성암기념중앙도서관 3층 미래혁신세미나실"
+    ],
+    "source": "https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content_id=106104",
+    "plain": {
+      "ms": 1672,
+      "waitMs": 16,
+      "tokens": 231,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "WM",
+      "note": "선착순 30명으로 단정. 장소는 지식정보관 또는 지정 세미나실로 모호하게 제시"
+    },
+    "neo": {
+      "ms": 2137,
+      "waitMs": 0,
+      "tokens": 982,
+      "status": [
+        200
+      ],
+      "link": true,
+      "citations": 3,
+      "grade": "CC",
+      "note": "회차당 40명과 미래혁신세미나실을 확인"
+    }
+  },
+  {
+    "id": "R05",
+    "category": "학과",
+    "q": "남서울대 글로벌한국어문화학과 2026년 네팔 유학생 정신건강 세미나는 몇 월 며칠 몇 시부터 몇 시까지였고 어느 홀에서 했어?",
+    "facts": [
+      "10월 14일 11:00~12:00",
+      "지식정보관 창의홀"
+    ],
+    "source": "https://gkc.nsu.ac.kr/?m1=page_board_detail&menu_id=3986&board_content_id=104618",
+    "plain": {
+      "ms": 1543,
+      "waitMs": 15,
+      "tokens": 273,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "MM",
+      "note": "일시와 홀 이름 미제공"
+    },
+    "neo": {
+      "ms": 9486,
+      "waitMs": 6934,
+      "tokens": 1888,
+      "status": [
+        200,
+        200
+      ],
+      "link": true,
+      "citations": 1,
+      "grade": "CM",
+      "note": "행사 일시는 맞았지만 창의홀 누락"
+    }
+  },
+  {
+    "id": "R06",
+    "category": "학과",
+    "q": "남서울대 부동산학과 2026년 복음성가대회 공지를 보면 개최일이랑 장소가 어떻게 돼? 출전하지 않는 일반 수강생도 출석해야 해?",
+    "facts": [
+      "9월 22일 채플대강당",
+      "일반 수강생 정상 출석"
+    ],
+    "source": "https://land.nsu.ac.kr/?m1=page_board_detail&menu_id=1432&board_content_id=102213",
+    "plain": {
+      "ms": 1459,
+      "waitMs": 15,
+      "tokens": 208,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "MM",
+      "note": "행사 일정과 출석 기준 미제공"
+    },
+    "neo": {
+      "ms": 17013,
+      "waitMs": 13930,
+      "tokens": 3431,
+      "status": [
+        200,
+        200,
+        200
+      ],
+      "link": true,
+      "citations": 1,
+      "grade": "MM",
+      "note": "장소만 제시. 개최일과 출석 조건 누락"
+    }
+  },
+  {
+    "id": "R07",
+    "category": "학과",
+    "q": "남서울대 관광경영학과에 올라온 21세기개발관 승강기 교체공사 기간이 언제부터 언제까지였고 공사 중에 이용 가능했어?",
+    "facts": [
+      "8월 13일~9월 4일",
+      "공사 중 승강기 이용 불가"
+    ],
+    "source": "https://tourism.nsu.ac.kr/?m1=page_board_detail&menu_id=1403&board_content_id=103193",
+    "plain": {
+      "ms": 906,
+      "waitMs": 16,
+      "tokens": 167,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "MM",
+      "note": "공사 일정과 이용 가능 여부 미제공"
+    },
+    "neo": {
+      "ms": 9816,
+      "waitMs": 6630,
+      "tokens": 1474,
+      "status": [
+        200,
+        200
+      ],
+      "link": true,
+      "citations": 2,
+      "grade": "CC",
+      "note": "공사 기간 및 이용 불가 확인"
+    }
+  },
+  {
+    "id": "R08",
+    "category": "학과",
+    "q": "남서울대 휴먼케어학과 2026년 하계 방중 학과사무실은 몇 시부터 몇 시까지 운영했고 언제부터 정상 운영으로 돌아와?",
+    "facts": [
+      "09시~15시",
+      "2학기 개강일"
+    ],
+    "source": "https://wela.nsu.ac.kr/?m1=page_board_detail&menu_id=1223&board_content_id=101821",
+    "plain": {
+      "ms": 1583,
+      "waitMs": 16,
+      "tokens": 275,
+      "status": [
+        200
+      ],
+      "link": false,
+      "citations": 0,
+      "grade": "MM",
+      "note": "일반적 방학 근무시간과 복귀 관행만 언급"
+    },
+    "neo": {
+      "ms": 8986,
+      "waitMs": 4239,
+      "tokens": 674,
+      "status": [
+        200,
+        503
+      ],
+      "link": true,
+      "citations": 1,
+      "grade": "MM",
+      "note": "두 번째 호출에서 503. 안내 서두만 발췌"
+    }
+  }
+]

@@ -253,7 +253,7 @@ async function readAgency(
         field,
         period: target.query,
         school: localState(result).rows.join(" ").slice(0, 620),
-        passages: context.data.passages.map(({ id, title, text, tableHeader, url, publisherUrl, page }) => ({
+        passages: context.data.passages.map(({ id, title, text, tableHeader, tableRow, url, publisherUrl, page }) => ({
           url,
           publisherUrl,
           page,
@@ -261,6 +261,7 @@ async function readAgency(
           title,
           text,
           tableHeader,
+          tableRow,
         })),
       }),
     selection,

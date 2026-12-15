@@ -1,4 +1,5 @@
 import { noticeScopeGuard } from "./notice-scope.ts";
+import { certificateGuide } from "./certificate-guide.ts";
 import {pairedValues} from "./paired-values.ts";
 import {applicationFocus} from "./application-focus.ts";
 import {covers} from "./agency-policy.ts";
@@ -279,6 +280,11 @@ export async function runCampusInfo(
   ]);
   const guard = noticeScopeGuard(question);
   const noticeBundles = candidates.filter(guard.validBundle);
+  const guide = certificateGuide(question, noticeBundles, checkedAt);
+  if (guide) {
+    if (run) run.stats.completion = { state: "verified", missing: 0, filled: guide.sections.length, searched: false };
+    return guide;
+  }
   const unique = new Map(related.bundles.filter(b=>admission || examples || guard.validBundle(b)).map(bundle => [bundle.url, bundle]));
   for (const bundle of noticeBundles) unique.delete(bundle.url);
   const bundles = [...new Map(noticeBundles.map(bundle => [bundle.url, bundle])).values(), ...unique.values()];
