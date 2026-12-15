@@ -14,17 +14,23 @@ const allows = (values:string[], target?:string)=>!target || !values.length || v
 // The user's constraints must survive even when a generated search term omits them.
 // A date describing a personal situation or a proposed answer is not a notice ID.
 export function noticeScopeGuard(question:string) {
-  const compare = /비교|차이|맞아|맞나요|사실|학번|입학한|입학생|전역|졸업예정/.test(question);
+  const compare = /비교(?!과)|차이|맞아|맞나요|사실|학번|입학한|입학생|전역|졸업예정/.test(question);
   const year = !compare ? single(years(question)) : undefined;
   const term = !compare ? academicTerm(question,true) : undefined;
   const date = year && !/이전|이후|가능|부터|까지|기준으로|기준일/.test(question)
     ? single(unique(dates(question))) : undefined;
   const round = !compare ? single(rounds(question)) : undefined;
   const edition = !compare ? single(editions(question)) : undefined;
+  const cohorts=(s:string)=>unique([...s.matchAll(/(?<!\d)(\d{1,3})\s*기(?=$|[\s.,?!·)\]]|는|를|와|에|의|로|도|만|생|모집|지원|신청)/g)].map(m=>String(+m[1])));
+  const cohort=!compare?single(cohorts(question)):undefined;
+  const half=!compare?single(question.match(/[상하]반기/g)??[]):undefined;
+  const sessions=(s:string)=>unique([...s.matchAll(/(?<!\d)(\d{1,3})\s*회차/g)].map(m=>String(+m[1])));
+  const session=!compare?single(sessions(question)):undefined;
   // Only treat a parenthesized number attached to a name as a series
   // identifier. Standalone list numbering in the question is not a filter.
   const sequence = !compare ? single([...question.matchAll(/[가-힣A-Za-z]\(\s*(\d{1,3})\s*\)/g)].map(m=>m[1])) : undefined;
   const validTitle = (title:string)=>{
+    if(!allows(cohorts(title),cohort)||!allows(title.match(/[상하]반기/g)??[],half)||!allows(sessions(title),session))return false;
     if(sequence && !new RegExp("\\(\\s*"+sequence+"\\s*\\)").test(title))return false;
     const short = title.match(/^(?:\[[^\]]{1,20}\]\s*)?(\d{2})\s*[-.]\s*([12])\s*학기/);
     const ds=dates(title);
@@ -41,8 +47,10 @@ export function noticeScopeGuard(question:string) {
   };
   const validBundle=(b:Bundle)=>{
     if(!validTitle(b.title))return false;
-    if(!year&&!round&&!edition)return true;
+    if(!year&&!round&&!edition&&!cohort&&!half)return true;
     const body=b.passages.filter(p=>p.kind==="official" && !p.fileName && !p.extraction && p.url===b.url).map(p=>p.text).join(" ");
+    if(cohort && single(cohorts(b.title+" "+body))!==cohort)return false;
+    if(half && !b.title.includes(half) && !body.slice(0,180).includes(half))return false;
     if(date && !dates(b.title+" "+body).includes(date))return false;
     if(round && !rounds(b.title+" "+body).includes(round))return false;
     if(edition && !editions(b.title+" "+body).includes(edition))return false;
@@ -56,13 +64,26 @@ export function noticeScopeGuard(question:string) {
     return true;
   };
   const validQuote=(s:string)=>{
+    if(session && sessions(s).some(x=>x!==session))return false;
+    if(cohort && cohorts(s).some(c=>c!==cohort))return false;
     if(date && !allows(dates(s),date))return false;
     if(round && !allows(rounds(s),round))return false;
     if(edition && !allows(editions(s),edition))return false;
     // A single excerpt must not pool different rounds or dates under one value.
     if(round && rounds(s).length>1)return false;
-    if(date && unique(dates(s)).length>1)return false;
+    if(date && unique(dates(s)).length>1){
+      // An explicitly continuous interval is one record, not two sessions.
+      const ends=s.split(/\s*[~∼～]\s*/);
+      if(ends.length!==2||!/(?:시작|몇\s*시부터)/.test(question)||
+         !/^\s*(?:작업|운영|점검|행사|진행)?\s*(?:일시|기간|일정)\s*[:：]/.test(s)||
+         dates(ends[0]).length!==1||dates(ends[0])[0]!==date||dates(ends[1]).length!==1||
+         !ends.every(x=>/\d{1,2}:\d{2}/.test(x))||!/^20\d\d[./년-]/.test(ends[1]))return false;
+    }
     return true;
   };
-  return {year,term,date,round,edition,validTitle,validBundle,validQuote};
+  const otherCohort=(title:string,body:string)=>{
+    const found=single(cohorts(title+" "+body));
+    return Boolean(cohort&&found&&cohort!==found);
+  };
+  return {year,term,date,round,edition,cohort,half,session,validTitle,validBundle,validQuote,otherCohort};
 }

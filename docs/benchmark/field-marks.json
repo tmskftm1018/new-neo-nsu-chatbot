@@ -1,0 +1,168 @@
+[
+  {
+    "id": "N01",
+    "grade": "CC",
+    "ms": 2452,
+    "waitMs": 9,
+    "calls": 1,
+    "tokens": 688,
+    "web": 0,
+    "link": true,
+    "status": [
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "done"
+  },
+  {
+    "id": "N02",
+    "grade": "CC",
+    "ms": 3993,
+    "waitMs": 16,
+    "calls": 1,
+    "tokens": 1334,
+    "web": 0,
+    "link": true,
+    "status": [
+      200
+    ],
+    "citations": 1,
+    "matched": 1,
+    "state": "done"
+  },
+  {
+    "id": "N03",
+    "grade": "MC",
+    "ms": 17176,
+    "waitMs": 6668,
+    "calls": 3,
+    "tokens": 3874,
+    "web": 0,
+    "link": true,
+    "status": [
+      200,
+      200,
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "incomplete"
+  },
+  {
+    "id": "N04",
+    "grade": "MC",
+    "ms": 17093,
+    "waitMs": 3019,
+    "calls": 3,
+    "tokens": 10028,
+    "web": 1,
+    "link": true,
+    "status": [
+      200,
+      200,
+      200
+    ],
+    "citations": 3,
+    "matched": 3,
+    "state": "done"
+  },
+  {
+    "id": "N05",
+    "grade": "MC",
+    "ms": 8806,
+    "waitMs": 5441,
+    "calls": 2,
+    "tokens": 1793,
+    "web": 0,
+    "link": true,
+    "status": [
+      200,
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "incomplete"
+  },
+  {
+    "id": "N06",
+    "grade": "CC",
+    "ms": 1763,
+    "waitMs": 4,
+    "calls": 1,
+    "tokens": 1097,
+    "web": 0,
+    "link": true,
+    "status": [
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "done"
+  },
+  {
+    "id": "N07",
+    "grade": "CC",
+    "ms": 2129,
+    "waitMs": 2,
+    "calls": 1,
+    "tokens": 1134,
+    "web": 0,
+    "link": true,
+    "status": [
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "done"
+  },
+  {
+    "id": "N08",
+    "grade": "CC",
+    "ms": 2441,
+    "waitMs": 3,
+    "calls": 1,
+    "tokens": 1153,
+    "web": 0,
+    "link": true,
+    "status": [
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "done"
+  },
+  {
+    "id": "N09",
+    "grade": "CM",
+    "ms": 10469,
+    "waitMs": 3669,
+    "calls": 2,
+    "tokens": 2454,
+    "web": 0,
+    "link": false,
+    "status": [
+      200,
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "incomplete"
+  },
+  {
+    "id": "N10",
+    "grade": "CC",
+    "ms": 9203,
+    "waitMs": 13,
+    "calls": 1,
+    "tokens": 750,
+    "web": 0,
+    "link": true,
+    "status": [
+      200
+    ],
+    "citations": 2,
+    "matched": 2,
+    "state": "done"
+  }
+]

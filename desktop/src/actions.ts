@@ -1,4 +1,4 @@
-import { completeSchoolAnswer, coveredEvent } from "./answer-completion.ts";
+import { completeSchoolAnswer, coveredEvent, recoverNamedExcerpts } from "./answer-completion.ts";
 import { createRequestWindow } from "./providers.ts";
 import { readEventFacts, requestedFacts } from "./event-facts.ts";
 import { readNoticeDetails } from "./notice-details.ts";
@@ -178,13 +178,14 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const finish = async (result: HistoryItem["result"], confidential = false, event = false) => {
         signal.throwIfAborted();
         const keys=connection();
+        const collected=[...documents.values()];
+        if(!confidential)recoverNamedExcerpts(input,result,collected);
         if (!confidential && keys.gemini && Date.now()>=geminiRetryAt) {
-          const sources=[...documents.values()];
-          if(event && coveredEvent(input.text,result,sources)){
+          if(event && coveredEvent(input.text,result,collected)){
             stats.completion={state:"verified",missing:0,filled:0,searched:false};
           }else{
             await completeSchoolAnswer({input,result,providers,catalog:campus,run,signal,
-              documents:sources,remainingMs:130_000-(Date.now()-started)});
+              documents:collected,remainingMs:130_000-(Date.now()-started)});
           }
         }
         signal.throwIfAborted();

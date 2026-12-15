@@ -38,6 +38,7 @@ type SearchOptions = {
   // Extend to a small number of exact, indexed title matches only. Never
   // broadcast a student's query across the entire department catalogue.
   discoverTitles?: (entry:NsuEntry)=>boolean;
+  discoveryScore?: (entry:NsuEntry)=>number;
   keyword?: string;
   accepts?: (entry: NsuEntry, indexedBodyHit?:boolean, semanticHit?:boolean) => boolean;
   exclude?: ReadonlySet<string>;
@@ -417,7 +418,10 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     const { boards: scopedBoards, terms, recent } = noticeScope(query, scopeQuestion);
     if (options?.discoverTitles && !options.boardIds && !relatedDepartments(scopeQuestion).length &&
         !/입학처|도서관|생활관|기숙사|학과|대학원/.test(scopeQuestion)) {
-      const ids = catalog.listings.flatMap(l => l.entries.filter(options.discoverTitles!)).sort(newest);
+      const score=options.discoveryScore;
+      const ids = catalog.listings.flatMap(l => l.entries.filter(options.discoverTitles!))
+        .map(entry=>({entry,weight:score?.(entry)??0}))
+        .sort((a,b)=>b.weight-a.weight||newest(a.entry,b.entry)).map(row=>row.entry);
       for (const id of [...new Set(ids.map(r=>r.boardId))].slice(0,3)) {
         const board=boardById.get(id);
         if(board && !scopedBoards.includes(board)) scopedBoards.push(board);
@@ -539,13 +543,23 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     let wanted=probing?precise:4;
     let expanded = false;
     const supplementary = new Map<string,string>();
+    const outsideScope=new Set<string>();
     while (readable < wanted) {
       if (documents.length >= ranked.length && (!run || expanded || recent)) break;
       signal.throwIfAborted();
       const batch = ranked.slice(documents.length,documents.length+wanted-readable);
       const results = await parallel(batch, 2, async ({entry}) => {
         const doc = await readOne(catalog, boardById.get(entry.boardId)!, entry.id, signal, entry, matches.get(keyOf(entry)), run, options?.methodOnly);
-        if (!doc || (narrowed && !narrowed(doc.entry)) || !guard.validBundle(doc.bundle)) return;
+          if (!doc || (narrowed && !narrowed(doc.entry))) return;
+          if(!guard.validBundle(doc.bundle)){
+            // Record positive evidence of a different cohort separately
+            // from pages that were unavailable or only available as images.
+            if(guard.cohort && doc.bodyRead && doc.entry.title===entry.title &&
+              guard.otherCohort(doc.bundle.title,doc.bundle.passages
+                .filter(p=>p.kind==="official"&&!p.extraction&&!p.fileName&&p.url===doc.bundle.url)
+                .map(p=>p.text).join(" ")))outsideScope.add(keyOf(entry));
+            return;
+          }
         const semanticHit = semanticIds.has(keyOf(entry)) && doc.entry.title === entry.title;
         const subject = supplementary.get(keyOf(entry));
         if (doc.entry.boardId !== entry.boardId || doc.entry.id !== entry.id) return;
@@ -617,7 +631,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       const url = document?.bundle.url ?? entryUrl(entry);
       return { title: document?.bundle.title ?? entry.title, url, posted: document?.entry.posted || entry.posted,
         bodyRead: Boolean(document?.bodyRead) || hasBodyOcr(document), bundle: document?.bundle };
-    }).sort((a, b) => b.posted.localeCompare(a.posted)) : undefined;
+    }).filter((_,i)=>!outsideScope.has(keyOf(ranked[i].entry))).sort((a, b) => b.posted.localeCompare(a.posted)) : undefined;
     const lost = ranked.length - bundles.length;
     const errors = remote.filter(rows => rows === null).length;
     const notes = [

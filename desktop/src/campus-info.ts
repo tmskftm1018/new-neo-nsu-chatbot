@@ -160,7 +160,8 @@ function shortSourceExcerpts(question: string, passages: Iterable<Passage>, topi
     // When the model is unavailable, separate documents have not been
     // reconciled. Do not splice unrelated instructions into one excerpt.
     const first=excerpts[0]?.row;
-    if(first && (entry.row.publisherUrl??entry.row.url)!==(first.publisherUrl??first.url))continue;
+    if(first && ((entry.row.publisherUrl??entry.row.url)!==(first.publisherUrl??first.url) ||
+      first.url!==entry.row.url || first.fileName!==entry.row.fileName))continue;
     if (excerpts.length === 3 || (!topic && entry.score < matches[0].score * .6)) break;
     if (!entry.words.some(word => !covered.has(word))) continue;
     if (excerpts.some(prior => prior.quote.includes(entry.quote) || entry.quote.includes(prior.quote))) continue;

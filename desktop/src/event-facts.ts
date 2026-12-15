@@ -8,11 +8,13 @@ import { headerConflict } from "./application-brief.ts";
 import { relatedDepartments } from "./nsu-departments.ts";
 import { queryTerms } from "./retrieval.ts";
 import { academicTerm } from "./academic-notices.ts";
+import { sourceFields,sourceLines } from "./source-fields.ts";
+import { checkedRefs,conflictingProofs } from "./answer-review.ts";
 
 const key = (s:string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
 const ignored = /^(?:\d+(?:학년도|년|월|일|년도|학기|차|회차)?|제\d+회|교내|학교|사업|학생|교수|대학생|재학생|대학원생|도서관|학기|시간|기간|시작|마감|장소|대상|방법|본문|내용|서류|시간대|작업|프로그램|신청|모집|안내|공지|발표|결과|수업|대회|운영|접수|온라인|참가|일정|때문|총몇|했어|있어|합격자|오전|오후|관련|처리|최소|최대|무엇|뭐야|알려줘|학생지원|포스터|분야|대학|교육|지원|행사|이용|가져|마지막|강의|전체|등록|추가|선발|몇시|며칠|정규학기)$/;
 const changed = /정정|변경|취소|수정|연장|재공고|폐지|추가모집/;
-const risky = /개인정보|회원번호|학번|생년월일|주민번호|비밀번호|로그인정보|계좌번호|명단|당첨자|합격자|합격여부|추첨결과|선발결과|비교|맞아|맞나요|예외|본인|모집요강|입시결과|제외대상|학적상태|원서접수|국가근로|졸업요건/;
+const risky = /개인정보|회원번호|학번|생년월일|주민번호|비밀번호|로그인정보|계좌번호|명단|당첨자|합격자|합격여부|추첨결과|선발결과|비교(?!과)|맞아|맞나요|예외|본인|모집요강|입시결과|제외대상|학적상태|원서접수|국가근로|졸업요건/;
 const monthIn=(s:string)=>s.match(/(?<!\d)(1[0-2]|0?[1-9])\s*월/)?.[1];
 const eventDate=/(?:\d{1,2}\s*월\s*\d{1,2}|\d{1,2}\s*[./-]\s*\d{1,2})/;
 const time=/\d{1,2}\s*(?::\s*\d{2}|시(?!간))/;
@@ -40,9 +42,9 @@ function distinct(words:string[],text:string){
 // explicit department is handled by the catalog, not by title similarity.
 export function eventSearch(q:string, now:string) {
   const guard=noticeScopeGuard(q);
-  if(!guard.year && !guard.edition && !relatedDepartments(q).length)return;
+  if(!guard.year && !guard.edition && !guard.cohort && !relatedDepartments(q).length)return;
   if(relatedDepartments(q).length>1)return;
-  const tokens=words(q);
+  const tokens=words(q).filter(t=>!/^20\d\d/.test(t));
   const month=Number(monthIn(q));
   const score=(title:string, posted:string)=>{
     const age=Date.parse(now)-campusPostingTime(posted);
@@ -51,10 +53,14 @@ export function eventSearch(q:string, now:string) {
     const t=key(title);
     const year=title.match(/(?<!\d)20\d{2}(?!\d)/)?.[0];
     if(guard.year && year!==guard.year && (year || posted.slice(0,4)!==guard.year))return 0;
-    if(guard.term && academicTerm(title,true)?.semester!==guard.term.semester)return 0;
+    if(guard.term && academicTerm(title,true)?.semester!==guard.term.semester &&
+       !new RegExp("^"+guard.term.year+"\\s*-\\s*"+guard.term.semester+"\\s+").test(title))return 0;
     if(guard.edition && !new RegExp("제"+guard.edition+"회").test(t))return 0;
     if(month && monthIn(title) && month!==Number(monthIn(title)))return 0;
     const hits=distinct(tokens,t.replace(/수강과목/g,"수강"));
+    if(guard.cohort && !hits.some(w=>w.length>=4))return 0;
+    if(!guard.date && !hits.some(w=>w.length>=3&&!/^(?:비교과|교육과정|장학생|장학금|신청서|온라인|테스트|모집인원)$/.test(w))
+      && hits.length<2)return 0;
     const weight=hits.reduce((sum,w)=>sum+Math.min(w.length,10),0);
     if(weight<4 && !(guard.date && weight>=2))return 0;
     if(guard.date && weight<4 && !/\d{4}\s*[-./년]\s*\d{1,2}\s*[-./월]\s*\d{1,2}/.test(title))return 0;
@@ -86,6 +92,15 @@ export function requestedFacts(question:string){
     if(/시간대|몇시부터몇시까지/.test(q))return clockRange.test(s);
     return (/시각|몇시/.test(q)?time.test(s):eventDate.test(s)) && (labelTime.test(s)||time.test(s));
   });
+  const structured=sourceFields(question);
+  if(structured.length){
+    const unique=fields.filter(f=>
+      !(f.heading==="일시"&&structured.some(v=>/신청 기간|참여 기간/.test(v.heading)))&&
+      !(f.heading==="장소"&&structured.some(v=>v.heading==="참여 방법"))&&
+      !(f.heading==="접수처"&&structured.some(v=>v.heading==="제출처")));
+    // For a single field, leave the existing specialist route in charge.
+    if(unique.length+structured.length>=2)return [...unique,...structured];
+  }
   return fields;
 }
 function rows(b:Bundle) {
@@ -94,11 +109,8 @@ function rows(b:Bundle) {
     if(p.kind!=="official"||p.extraction||p.fileName||p.page||p.url!==b.url||p.title!==b.title||
       (p.publisherUrl&&p.publisherUrl!==b.url))continue;
     // Keep each source row intact, including conditions, negation and units.
-    const parts=p.text.split(/\n+|\s+(?:[○●■□◆▶※•*￭▪]|[가-하]\.(?=\s)|\d{1,2}\.\s+(?=[가-힣])|-(?=\s*[가-힣])|[\u{1F300}-\u{1FAFF}])\s*|\s+(?=\d{1,2}회차\s*[(:：]|활동\s*(?:일시|날짜)\s*[:：]|신청\s*(?:기간|방법)\s*[:：])|(?<=자세히 보기)\s+|(?<=다\.)\s+/u);
-    for(let i=0;i<parts.length;i++){
-      const text=parts[i].trim();
-      if(text.length<4||text.length>260||safety.test(text)||/[~(→]$/.test(text)||
-        (p.text.length>=1190 && i===parts.length-1 && !/[.!?]$/.test(text)))continue;
+    for(const text of sourceLines(p.text)){
+      if(safety.test(text)||(p.text.length>=1190 && p.text.trimEnd().endsWith(text) && !/[.!?]$/.test(text)))continue;
       lines.add(text);
     }
   }
@@ -108,6 +120,7 @@ function rows(b:Bundle) {
 function matchedSections(q:string,b:Bundle,fields:Match[],tokens:string[]){
   const guard=noticeScopeGuard(q);
   const lines=rows(b).filter(guard.validQuote);
+  const structured=new Set(sourceFields(q).map(f=>f.heading));
   const bodyWords=tokens.filter(t=>!key(b.title).includes(t) && !/^(?:며칠|몇시|언제|시작|기간|신청|시간|가능)/.test(t));
   const event=key(q).match(/본선|예선|결승|예비고사|면접|실기고사/)?.[0];
   const group=key(q).match(/대학원생|대학생(?!활)|학부생|졸업생/)?.[0];
@@ -125,7 +138,8 @@ function matchedSections(q:string,b:Bundle,fields:Match[],tokens:string[]){
       matches=matches.filter(s=>key(s).includes(audience));
     if(guard.round && !key(b.title).includes(guard.round+"차") && lines.some(s=>/\d+\s*차/.test(s)))
       matches=matches.filter(s=>new RegExp("(^|[^0-9])"+guard.round+"차").test(key(s)));
-    if(round){
+    if(round && (!new RegExp("(^|[^0-9])"+round+"회차").test(key(b.title)) ||
+       lines.some(s=>[...s.matchAll(/(?<!\d)(\d+)\s*회차/g)].some(m=>m[1]!==round)))){
       matches=matches.filter(s=>new RegExp("(^|[^0-9])"+round+"회차").test(key(s)));
       const first=key(q).match(/첫(대면|온라인|비대면)/)?.[1];
       if(first && field.heading==="일시"){
@@ -139,7 +153,7 @@ function matchedSections(q:string,b:Bundle,fields:Match[],tokens:string[]){
       matches=matches.filter(s=>/선착순|회차별|정원/.test(s));
     if(field.heading==="작업 내용" && matches.some(s=>/장비|기기/.test(s) && /교체/.test(s)))
       matches=matches.filter(s=>/장비|기기/.test(s) && /교체/.test(s) && !/안내드|참조|바랍니다/.test(s));
-    if(matches.length>1 && field.heading!=="인원"){
+    if(matches.length>1 && field.heading!=="인원" && !structured.has(field.heading)){
       const scored=matches.map(s=>({s,n:distinct(bodyWords,key(s)).reduce((sum,w)=>sum+w.length,0)}));
       const best=Math.max(...scored.map(x=>x.n));
       if(best>=3)matches=scored.filter(x=>x.n===best).map(x=>x.s);
@@ -149,11 +163,30 @@ function matchedSections(q:string,b:Bundle,fields:Match[],tokens:string[]){
     selected.set(text,[selected.get(text),field.heading].filter(Boolean).join(" · "));
   }
   const sections:Section[]=[];
+  const passages=new Map(b.passages.map((p,i)=>[String(i),{...p,id:String(i)}]));
   for(const [quote,heading] of selected){
     const p=b.passages.find(p=>p.kind==="official" && p.url===b.url && !p.extraction && !p.fileName && p.text.includes(quote));
-    if(p)sections.push({heading,text:quote,evidence:[{kind:"official",title:b.title,url:b.url,postedAt:p.postedAt,quote}]});
+    if(!p)continue;
+    const [proof]=checkedRefs([{passageId:String(b.passages.indexOf(p)),quote,translation:""}],passages,q);
+    if(!proof||proof.quote!==quote||conflictingProofs([proof],passages).length){
+      missing.push(heading);
+      continue;
+    }
+    sections.push({heading,text:quote,evidence:[proof]});
   }
   return {sections,missing};
+}
+
+// Use the same amendment scope before downloading attachments and when
+// rechecking a cached answer. Short incidental matches must not crowd out
+// an exact programme title. Keep all revisions if the title is ambiguous.
+function relevantChange(q:string,tokens:string[],titles:string[]){
+  const anchors=tokens.filter(t=>t.length>=3 && titles.every(title=>key(title).includes(t)));
+  const phrases=[...q.matchAll(/[가-힣A-Za-z]{2,}(?:\s+[가-힣A-Za-z]+){0,3}/g)]
+    .flatMap(m=>m[0].split(/\s+/).map((_,i,a)=>key(a.slice(0,i+1).join(""))));
+  const named=phrases.some(p=>p.length>=5 && anchors.some(a=>p.includes(a)) &&
+    titles.every(title=>key(title).includes(p)));
+  return (title:string)=>changed.test(title)&&(!named||anchors.some(a=>key(title).includes(a)));
 }
 
 export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:NoticeInput,signal:AbortSignal,
@@ -168,17 +201,19 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
   const {score}=target;
   const accepts=({title,posted}:{title:string;posted:string})=>score(title,posted)>0;
   const found=await campus.search(q,signal,q,{
-    accepts,discoverTitles:accepts,listCandidates:true,
+    accepts,discoverTitles:accepts,discoveryScore:e=>score(e.title,e.posted),listCandidates:true,
     narrowTitles:entries=>{
       // Prefer the publishing institution to departmental cross-posts when tied.
       const priority=(e:typeof entries[number])=>score(e.title,e.posted)*10+
         ([-2,-3,1,2,3,4].includes(e.boardId)?1:0);
       const max=Math.max(...entries.map(priority));
-      return e=>priority(e)===max||changed.test(e.title);
+      const revision=relevantChange(q,target.tokens,entries.filter(e=>priority(e)===max).map(e=>e.title));
+      return e=>priority(e)===max||revision(e.title);
     },
   });
   signal.throwIfAborted();
-  if(found.more||found.recentPosts?.some(p=>!p.bodyRead||changed.test(p.title)))return;
+  if(found.more||found.recentPosts?.some(p=>!p.bodyRead||
+    (changed.test(p.title)&&!found.bundles.some(b=>b.url===p.url && b.title===p.title))))return;
   return extractEventFacts(q,checkedAt,found.bundles,found.note);
 }
 
@@ -199,15 +234,8 @@ export function extractEventFacts(q:string,checkedAt:string,bundles:Bundle[],not
   // An amendment elsewhere on the same board can share a short word.
   // Only discount that hit when a longer title phrase identifies the event
   // and the amendment has no distinctive word in common with it.
-  const amendments=scored.filter(r=>changed.test(r.b.title));
-  if(amendments.length){
-    const anchors=tokens.filter(t=>t.length>=3 && candidates.every(b=>key(b.title).includes(t)));
-    const phrases=[...q.matchAll(/[가-힣A-Za-z]{2,}(?:\s+[가-힣A-Za-z]+){0,3}/g)]
-      .flatMap(m=>m[0].split(/\s+/).map((_,i,a)=>key(a.slice(0,i+1).join(""))));
-    const named=phrases.some(p=>p.length>=5 && anchors.some(a=>p.includes(a)) &&
-      candidates.every(b=>key(b.title).includes(p)));
-    if(!named || amendments.some(r=>anchors.some(a=>key(r.b.title).includes(a))))return;
-  }
+  const revision=relevantChange(q,tokens,candidates.map(b=>b.title));
+  if(scored.some(r=>revision(r.b.title)))return;
   const answers=candidates.map(b=>{
     const first=b.passages.find(p=>p.kind==="official"&&!p.fileName&&!p.extraction&&p.url===b.url);
     if(!first || headerConflict({kind:"official",title:b.title,url:b.url,quote:first.text}))return;
