@@ -1,6 +1,10 @@
 # New Neo 남서울대 챗봇
 
-**최근 평가** · [원문 검증 개선 후 같은 10문항 재시험](docs/benchmark/fields.md) · [일반 Gemini와 최초 비교](docs/benchmark/fresh.md) · 2026년 12월 15일
+**새 20문항 평가** · [결과와 실패 사례](docs/benchmark/blind.md) · [발표용 그래프](docs/benchmark/blind.svg) · [문항별 CSV](docs/benchmark/blind.csv) · 2026년 12월 15일
+
+필수 정보 40개 중 검색 없는 Gemini API는 2개(5%), 같은 모델을 사용한 New Neo는 20개(50%)를 맞혔습니다. New Neo는 모든 문항에서 기준 공지 링크를 보여줬고, 두 항목을 모두 맞힌 문항은 6/20개였습니다. 처리 시간 중앙값은 14.50초였습니다.
+
+**이전 개발용 평가** · [같은 10문항 재시험](docs/benchmark/fields.md) · [최초 비교](docs/benchmark/fresh.md)
 
 처음 측정한 필수 사실 정답 수는 검색 기능이 없는 Gemini API 1/20개, New Neo 9/20개였습니다. 이후 개발에 사용한 같은 문항에서 New Neo는 상충하는 표시가 없는 정답 16/20개, 처리 시간 중앙값 6.40초를 기록했습니다.
 
