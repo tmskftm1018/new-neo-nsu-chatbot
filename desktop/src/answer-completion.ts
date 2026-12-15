@@ -46,6 +46,49 @@ function shown(r:Answer) {
   if(r.schedule?.end)lines.push("마감 "+r.schedule.end);
   return lines;
 }
+
+// Only the deterministic event extractor can opt in. Accept a closed set
+// of question forms: a recognised field does not explain an unknown clause.
+export function coveredEvent(q:string,result:Answer,documents:Bundle[]){
+  if(result.kind!=="campus-info" || !result.sections.length || result.followUp ||
+     result.sources.length!==1 || result.notes.some(n=>/확인하지 못|저장된|충돌|변경|정정/.test(n)))return false;
+  const doc=documents.find(b=>b.url===result.sources[0].url && b.title===result.title);
+  if(!doc || !permitted(doc,q,result.checkedAt))return false;
+  const fields=requestedFacts(q);
+  if(!fields.length || !fields.every(f=>result.sections.some(s=>s.heading.split(" · ").includes(f.heading)&&f.test(s.text))))return false;
+  const guard=noticeScopeGuard(q);
+  for(const s of result.sections){
+    if(s.evidence.length!==1 || unsafe.test(s.text) || !guard.validQuote(s.text))return false;
+    const e=s.evidence[0];
+    if(e.kind!=="official" || e.url!==doc.url || e.quote!==s.text || e.extraction ||
+       !doc.passages.some(p=>p.url===doc.url && p.kind==="official" && !p.extraction && !p.fileName && p.text.includes(s.text)))return false;
+  }
+  const text=result.sections.map(s=>s.text).join("\n");
+  const compact=key(q);
+  if(/각각|비교|다른|첫|마지막|어떻게신청|취소|변경|수정|제외|제한|조건|예외|가능|방법|비용|금액|얼마|자격|대상|누가/.test(compact))return false;
+  const units=[...compact.matchAll(/몇(명|회|점|분|학점|과목|시(?!간))/g)];
+  if((compact.match(/몇/g)??[]).length!==units.length)return false;
+  for(const [,unit] of units){
+    if(unit==="시" ? !/\d{1,2}\s*(?:시(?!간)|:\s*\d{2})/.test(text) :
+       !new RegExp("\\d+\\s*"+unit+"(?!차)").test(text))return false;
+  }
+  if(/장소|위치|어디서/.test(compact)&&!appropriate("장소",text))return false;
+  if(/마일리지|포인트/.test(compact)&&!appropriate("마일리지",text))return false;
+  const clocks=text.match(/\d{1,2}\s*(?:시(?!간)|:\s*\d{2})/g)??[];
+  const dates=text.match(/(?<!\d)\d{1,2}\s*(?:월|[./-])\s*\d{1,2}(?!\d)/g)??[];
+  const range=/시작.*마감|시작.*종료|부터.*까지|시간대/.test(compact);
+  if(/시각|시간대|몇시/.test(compact)&&clocks.length<(range?2:1))return false;
+  if(/날짜|며칠|언제/.test(compact)&&dates.length<(range?2:1))return false;
+  if(range&&!/[~∼～–-]|부터/.test(text))return false;
+  if(/마감|종료/.test(compact)&&!range&&!/마감|종료|까지/.test(text))return false;
+  // A second request outside the supported grammar must still go to Gemini.
+  const title=key(doc.title);
+  const tokens=q.normalize("NFKC").replace(/몇\s+(?=시|분|점|회|명|학점|과목)/g,"몇").split(/[\s·,?!]+/).map(key).filter(Boolean);
+  const noise=/^(?:남서울대(?:학교)?|학교|학과|도서관|공지|안내|행사|프로그램|총|매회|정도|진행|중단|시작|종료|마감|날짜|시각|시간대|기간|일시|장소|위치|마일리지|포인트|정원|횟수|어디서|며칠|언제|몇(?:시|분|점|회|명|학점|과목)|\d{1,4}(?:학년도|년|월|일|학기)|[가-힣]+학과|알려줘|궁금해|어떻게|돼|됐어)(?:에서|부터|까지|하고|됐어|이랑|에|와|과|이|가|을|를|은|는|의|도)?$/;
+  return tokens.every(t=>noise.test(t)||t==="올라온"||
+    (/^(?:수강신청|참가신청|신청|접수|모집|개방|운영)$/.test(t)&&key(text).includes(t))||
+    title.includes(t.replace(/(?:에서|은|는|이|가|을|를|에|의)$/,"")));
+}
 function eligible(c:Context) {
   const {input,result,remainingMs}=c;
   const q=input.text;

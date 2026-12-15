@@ -61,7 +61,8 @@ export type CampusInfoResult = {
   followUp?: string; notes: string[]; scopeLabel?: string;
 };
 export type ResearchStats = {
-  completion?: {missing:number; filled:number; searched:boolean; state:"checking"|"done"|"incomplete"|"stopped"; recovered?:number; reason?:"model"|"timeout"|"invalid"|"search"};
+  reusedLists?:number;
+  completion?: {missing:number; filled:number; searched:boolean; state:"checking"|"done"|"incomplete"|"stopped"|"verified"; recovered?:number; reason?:"model"|"timeout"|"invalid"|"search"};
   pdfTextOnly?:number; reusedAI?:number; reused?:number; timings?:{ school:number; agency:number; model:number }; external?: { decision: string; pages: number }; stage: string; boards: number; pages: number; modelCalls: number; webCalls: number; elapsed: number; tokens?: number; embedding?: "local" | "fallback"; extraSearches?: string[]; passages?: number; review?: {total:number;kept:number;filtered:number;filled:number} };
 export type HistoryItem = { id: string; result: NoticeResult | CampusInfoResult;
   turn?: { question: string; resolved: string; parentId?: string }; stats?: ResearchStats };

@@ -1,4 +1,4 @@
-import { completeSchoolAnswer } from "./answer-completion.ts";
+import { completeSchoolAnswer, coveredEvent } from "./answer-completion.ts";
 import { readEventFacts, requestedFacts } from "./event-facts.ts";
 import { readNoticeDetails } from "./notice-details.ts";
 import { createAgencyMemo } from "./agency-memo.ts";
@@ -162,12 +162,17 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       };
       const images: Passage[] = [];
       const documents = new Map<string,Bundle>();
-      const finish = async (result: HistoryItem["result"], confidential = false) => {
+      const finish = async (result: HistoryItem["result"], confidential = false, event = false) => {
         signal.throwIfAborted();
         const keys=connection();
         if (!confidential && keys.gemini && Date.now()>=geminiRetryAt) {
-          await completeSchoolAnswer({input,result,providers,catalog:campus,run,signal,
-            documents:[...documents.values()],remainingMs:130_000-(Date.now()-started)});
+          const sources=[...documents.values()];
+          if(event && coveredEvent(input.text,result,sources)){
+            stats.completion={state:"verified",missing:0,filled:0,searched:false};
+          }else{
+            await completeSchoolAnswer({input,result,providers,catalog:campus,run,signal,
+              documents:sources,remainingMs:130_000-(Date.now()-started)});
+          }
         }
         signal.throwIfAborted();
         const schoolDone=Date.now();
@@ -217,13 +222,13 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       const compound = input.kind==="text" && requestedFacts(input.text).length>1;
       if (compound) {
         const facts = await readEventFacts(campus,input,signal);
-        if (facts) return finish(facts);
+        if (facts) return finish(facts,false,true);
       }
       const details = await readNoticeDetails(campus,input,signal);
       if (details) return finish(details);
       if (!compound) {
         const facts = await readEventFacts(campus,input,signal);
-        if (facts) return finish(facts);
+        if (facts) return finish(facts,false,true);
       }
       const brief = await readApplicationBrief(campus, input, signal);
       if (brief) return finish(brief);

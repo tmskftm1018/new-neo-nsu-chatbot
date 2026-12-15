@@ -220,6 +220,9 @@ function noticeScope(query: string, scopeQuestion = query) {
 }
 
 export function createCampusCatalog(directory: string | undefined, reader: Reader, api: Source = source) {
+  // Reuse successful first-page reads only inside one investigation. Never
+  // share a rejected lookup, an abort signal or a snapshot across questions.
+  const lists=new WeakMap<Investigation,Map<string,NsuEntry[]>>();
   const path = directory ? join(directory, "nsu-notices.json") : undefined;
   let memory = empty();
   let bodyIndex: Awaited<ReturnType<typeof readBodyIndex>> | undefined;
@@ -439,14 +442,31 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       groups.set(key, group);
     }
     const queriedGroups = [...groups.values()];
+    const run = options?.run;
+    const lookup=async(group:Board[],term?:string)=>{
+      signal.throwIfAborted();
+      const id=JSON.stringify([group.map(b=>b.id),term]);
+      const cached=run && lists.get(run)?.get(id);
+      if(cached && run){
+        run.stats.reusedLists=(run.stats.reusedLists??0)+1;
+        return cached.slice();
+      }
+      const rows=(await api.list(group,1,signal,term)).entries;
+      signal.throwIfAborted();
+      if(run){
+        if(!lists.has(run))lists.set(run,new Map());
+        lists.get(run)!.set(id,rows.slice());
+      }
+      return rows;
+    };
     const retried = new Set<Board[]>();
     const remote = await parallel(queriedGroups, 2, async group => {
       try {
-        const rows = (await api.list(group, 1, signal, keyword)).entries;
+        const rows = await lookup(group,keyword);
         if (rows.length || !alternative) return rows;
         signal.throwIfAborted();
         retried.add(group);
-        return (await api.list(group, 1, signal, alternative)).entries;
+        return await lookup(group,alternative);
       }
       catch { signal.throwIfAborted(); return null; }
     });
@@ -476,7 +496,6 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     const { hits: byBody, relevant } = bodyMatcher(focus ?? query, corpus);
     const intent = options?.intent ?? query;
     const guard = noticeScopeGuard(intent);
-    const run = options?.run;
     const semanticPool = recent || options?.keyword || options?.periodOrder || options?.listCandidates || !run?.semantic
       ? [] : [...candidates.values()].filter(e=>{
         const posted = Date.parse(e.posted);
@@ -540,7 +559,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       if (alias) {
         const seen = new Set(ranked.map(r=>keyOf(r.entry)));
         const responses=await parallel(queriedGroups.filter(g=>alias.term!==alternative || !retried.has(g)).slice(0,2),2,async group=>{
-          try { return (await api.list(group,1,signal,alias.term)).entries; }
+            try { return await lookup(group,alias.term); }
           catch { signal.throwIfAborted(); return []; }
         });
         for(const entry of responses.flat().sort(newest)) {
