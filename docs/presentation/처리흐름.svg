@@ -1,0 +1,41 @@
+<svg width="1600" height="900" viewBox="0 0 1600 900" xmlns="http://www.w3.org/2000/svg"><title>New Neo 주간 수집과 질문 처리 흐름</title>
+<rect x="0" y="0" width="1600" height="900" rx="0" fill="#0C1425"/>
+<text x="70" y="67" font-size="25" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#92BBFF">NEW NEO    /    남서울대 챗봇</text>
+<text x="68" y="149" font-size="55" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">공지를 미리 읽고, 질문이 오면 원문과 대조합니다</text>
+<text x="72" y="224" font-size="28" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#54DFBD">01    질문 전    ·    7일마다</text>
+<rect x="70" y="248" width="448" height="172" rx="18" fill="#15243B"/>
+<rect x="96" y="274" width="5" height="32" rx="2" fill="#54DFBD"/>
+<text x="115" y="301" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">공개 게시판 확인</text>
+<text x="96" y="353" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">45개 게시판의 첫 페이지에서</text>
+<text x="96" y="388" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">게시판별로 최대 24건을 살핍니다.</text>
+<path d="M531 334h30m-11 -11l11 11l-11 11" fill="none" stroke="#54DFBD" stroke-width="4"/><rect x="576" y="248" width="448" height="172" rx="18" fill="#15243B"/>
+<rect x="602" y="274" width="5" height="32" rx="2" fill="#54DFBD"/>
+<text x="621" y="301" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">새 글과 수정 글 선별</text>
+<text x="602" y="353" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">제목·수정일·본문 등을 비교해</text>
+<text x="602" y="388" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">분석할 공지를 추립니다.</text>
+<path d="M1037 334h30m-11 -11l11 11l-11 11" fill="none" stroke="#54DFBD" stroke-width="4"/><rect x="1082" y="248" width="448" height="172" rx="18" fill="#15243B"/>
+<rect x="1108" y="274" width="5" height="32" rx="2" fill="#54DFBD"/>
+<text x="1127" y="301" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">Gemini 사전 분석</text>
+<text x="1108" y="353" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">AI가 항목과 줄 번호를 고르면</text>
+<text x="1108" y="388" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">앱이 원문 구절을 PC에 저장합니다.</text>
+<text x="72" y="481" font-size="28" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#92BBFF">02    질문 후    ·    필요한 정보만 다시 확인</text>
+<rect x="70" y="505" width="448" height="172" rx="18" fill="#15243B"/>
+<rect x="96" y="531" width="5" height="32" rx="2" fill="#92BBFF"/>
+<text x="115" y="558" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">질문을 항목별로 구분</text>
+<text x="96" y="610" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">예를 들어 계절학기 한도를</text>
+<text x="96" y="645" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">학기당 한도와 누적 한도로 나눕니다.</text>
+<path d="M531 591h30m-11 -11l11 11l-11 11" fill="none" stroke="#92BBFF" stroke-width="4"/><rect x="576" y="505" width="448" height="172" rx="18" fill="#15243B"/>
+<rect x="602" y="531" width="5" height="32" rx="2" fill="#92BBFF"/>
+<text x="621" y="558" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">근거 검색과 추가 조사</text>
+<text x="602" y="610" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">저장한 구절을 먼저 찾고 부족하면</text>
+<text x="602" y="645" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">공식 게시글과 첨부를 더 살핍니다.</text>
+<path d="M1037 591h30m-11 -11l11 11l-11 11" fill="none" stroke="#92BBFF" stroke-width="4"/><rect x="1082" y="505" width="448" height="172" rx="18" fill="#15243B"/>
+<rect x="1108" y="531" width="5" height="32" rx="2" fill="#92BBFF"/>
+<text x="1127" y="558" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">답변과 원문 링크 제공</text>
+<text x="1108" y="610" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">근거를 대조한 뒤 항목별로 답하고</text>
+<text x="1108" y="645" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">확인하지 못한 정보는 표시합니다.</text>
+<rect x="70" y="732" width="1460" height="2" rx="0" fill="#425B7B"/>
+<text x="72" y="797" font-size="27" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#54DFBD">첫 수집 기록</text>
+<text x="287" y="797" font-size="27" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">게시판 45곳 응답     ·     목록 1,024건 저장     ·     검색용 본문 769건     ·     AI 사전 분석 1건</text>
+<text x="72" y="854" font-size="22" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">2026년 12월 16일 첫 실행 기준입니다. 별도 8문항 성능 비교는 주간 수집 기능을 추가하기 전에 진행했습니다.</text>
+</svg>

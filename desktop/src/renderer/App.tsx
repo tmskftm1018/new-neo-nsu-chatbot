@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { CampusBoardStatus, CampusMenuStatus, CampusSiteStatus, Connection, DesktopApi, Evidence, HistoryItem, NoticeInput, Outcome } from "../contracts.ts";
 import { Capture } from "./Capture.tsx";
+import { AutoNotices } from "./AutoNotices.tsx";
 import { CampusAnswer, NoticeAnswer } from "./AnswerView.tsx";
 import { PdfPage } from "./PdfPage.tsx";
 import type { Preview } from "./PdfPage.tsx";
@@ -118,7 +119,8 @@ const menuLabel: Record<CampusMenuStatus["state"], string> = {
   read: "본문 확인", partial: "일부 확인", failed: "본문을 읽지 못했어요", pending: "읽기 대기", dynamic: "게시판·일정·조회",
 };
 
-function GuideCoverage({ sites, busy, update, boards, close, open }: {
+function GuideCoverage({ sites, busy, update, boards, close, open, children }: {
+  children?:ReactNode;
   sites: CampusSiteStatus[]; busy: boolean; update: (task: "scan" | "read" | "retry") => void;
   boards: () => void; close: () => void; open: (url: string) => void;
 }) {
@@ -131,6 +133,7 @@ function GuideCoverage({ sites, busy, update, boards, close, open }: {
   return <section className="results guide-coverage" aria-labelledby="guide-coverage-heading">
     <header className="result-title"><h2 id="guide-coverage-heading">공식 정보 수집 상태</h2>
       <p>공식 사이트별로 메뉴 확인과 본문 확인 결과를 보여줍니다.</p></header>
+    {children}
     <div className="inline-actions">
       <button className="primary" disabled={busy} onClick={() => update("scan")}>전체 메뉴 확인</button>
       <button disabled={busy || !totals.length} onClick={() => update("read")}>본문 더 읽기</button>
@@ -485,9 +488,12 @@ export function App({ web = false }: { web?: boolean }) {
   </section>;
   if (campusVisible === "boards") content = <CampusStatus rows={campusRows} busy={busy} refresh={task => void campusStatus(task ?? true)} close={() => void guideCoverage()} />;
   if (campusVisible === "guides") content = <GuideCoverage sites={guideRows} busy={busy} open={url => void open(url)}
-    update={task => void guideCoverage(task)} boards={() => void campusStatus(false)} close={() => setCampusVisible(null)} />;
+    update={task => void guideCoverage(task)} boards={() => void campusStatus(false)} close={() => setCampusVisible(null)}>
+      {!web&&<AutoNotices visible open={url=>void open(url)}/>}
+    </GuideCoverage>;
 
   return <div data-theme={dark ? "dark" : "light"} className={`app-layout${web ? " web-app" : ""}${proof ? " with-evidence" : ""}`}>
+    {!web&&campusVisible!=="guides"&&<AutoNotices visible={false} open={url=>void open(url)}/>}
     <header className="mobile-web-header">
       <NeoBrand />
       <button ref={historyToggle} aria-controls="question-history" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}><Icon name="list"/>기록</button>

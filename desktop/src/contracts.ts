@@ -99,7 +99,15 @@ export type CampusMenuStatus = {
 export type CampusSiteStatus = {
   name: string; url: string; checkedAt?: string; note?: string; menus: CampusMenuStatus[];
 };
+export type AutoCommand = "pulse" | "refresh" | "pause" | "resume" | 0 | 3 | 6 | 12;
+export type AutoStatus = {
+  enabled:boolean; phase:"idle"|"crawl"|"analyze"; last:number; next:number;
+  recent:number; queued:number; done:number; changed:number; failed:number;
+  limit:number; used:number; nextAI:number; note:string; visited:number; total:number;
+  previews:{title:string;url:string;date:string;analyzed:number;facts:{label:string;quote:string}[]}[];
+};
 export type DesktopApi = {
+  autoNotices(command:AutoCommand):Promise<Outcome<AutoStatus>>;
   progress(): Promise<Outcome<ResearchStats | null>>;
   settings(): Promise<Outcome<Connection>>;
   saveSettings(input: SettingsInput): Promise<Outcome<Connection>>;

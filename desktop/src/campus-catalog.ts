@@ -1,4 +1,5 @@
 import {intentOf} from "./turn-plan.ts";
+import type {PreparedNotice} from "./auto-notices.ts";
 import { indexedOriginalFirst, sameIndexedOriginalBody } from "./indexed-original-priority.ts";
 import { completeStoredNoticeListing, verifiedStoredNoticeBody } from "./campus-stored-original.ts";
 import { measureCampusCoverage } from "./campus-catalog-coverage.ts";
@@ -263,7 +264,8 @@ function noticeScope(query: string, scopeQuestion = query) {
   return { boards, terms, recent };
 }
 
-export function createCampusCatalog(directory: string | undefined, reader: Reader, api: Source = source) {
+export function createCampusCatalog(directory: string | undefined, reader: Reader, api: Source = source,
+  prepared?:()=>PreparedNotice[]) {
   // Reuse successful first-page reads only inside one investigation. Never
   // share a rejected lookup, an abort signal or a snapshot across questions.
   const lists=new WeakMap<Investigation,Map<string,NsuEntry[]>>();
@@ -610,15 +612,29 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     const selected = new Set(boards.map(board => board.id));
     const indexed = catalog.listings.filter(listing => selected.has(listing.boardId))
       .flatMap(listing => listing.entries).map(entry => [keyOf(entry), entry] as const);
-    const storedCorpus=new Map<string,string>();
+    // Pre-analysis is a discovery signal only. It never supplies a citation
+    // or upgrades a partial first page to an audited listing.
+    const preparedRows=new Map<string,PreparedNotice>();
     const indexedByKey=new Map(indexed);
+    if(prepared&&!options?.unifiedBudget&&!recent){
+      for(const row of prepared()){
+        const e=row.entry, key=keyOf(e), prior=indexedByKey.get(key);
+        if(!selected.has(e.boardId)||prior&&prior.modified>e.modified)continue;
+        preparedRows.set(key,row);
+        indexedByKey.set(key,e);
+      }
+      if(preparedRows.size)indexed.splice(0,indexed.length,...indexedByKey);
+    }
+    const storedCorpus=new Map<string,string>();
     const unifiedBudget=options?.unifiedBudget;
     if(unifiedBudget&&options?.unifiedRevision&&indexed.some(([,entry])=>options.unifiedRevision!(entry)))unifiedBudget.possibleRevision=true;
     const hintText=(entry:NsuEntry,key:string)=>{
       const local=catalog.keywords?.[key], hint=currentHint(entry);
       const body=hint?hint.text+" "+(hint.ocr??""):"";
       const extra=local?.modified===entry.modified?local.text+" "+(local.ocr??""):"";
-      return (body||extra)?body+" "+extra:"";
+      const auto=preparedRows.get(key);
+      const hintAuto=auto&&auto.entry.title===entry.title&&auto.entry.modified===entry.modified?auto.hint:"";
+      return [hintAuto,body,extra].filter(Boolean).join(" ");
     };
     if (!recent) {
       await bulk();
@@ -633,7 +649,9 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     const now=Date.now();
     const stable=!recent&&!unifiedBudget&&!options?.exclude?.size&&!options?.periodOrder&&
       !intentOf(intent).current&&!statusQuery.test(intent)&&!/운영|휴무|공지\s*목록|실시간|신청|등록|접수|공고일/.test(intent);
-    if(options?.verifyCachedBody && options.accepts && stable){
+    const changedListing=[...preparedRows].some(([k,r])=>!catalog.listings.some(l=>l.boardId===r.entry.boardId&&
+      l.entries.some(e=>keyOf(e)===k&&e.modified===r.entry.modified&&e.title===r.entry.title)));
+    if(options?.verifyCachedBody && options.accepts && stable&&!changedListing){
       const listings=boards.map(board=>catalog.listings.find(row=>row.boardId===board.id));
       const fresh=listings.every(l=>l && completeStoredNoticeListing(l,now,cachedListingFor)&&
         l.entries.every(e=>e.boardId===l.boardId));
@@ -729,7 +747,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     // can avoid a redundant list call. A keyword hit alone never can.
     const storedGroups=new Set<Board[]>();
     const readyInGroup=(group:Board[])=>{
-      if(!stable||!desired.length||options?.listCandidates||!options?.preferNamed||!options.accepts||
+      if(changedListing||!stable||!desired.length||options?.listCandidates||!options?.preferNamed||!options.accepts||
           group.some(b=>isHtmlBoard(b)))return false;
       const covered=group.map(b=>catalog.listings.find(l=>l.boardId===b.id));
       if(!covered.every(l=>l&&completeStoredNoticeListing(l,now,cachedListingFor)&&

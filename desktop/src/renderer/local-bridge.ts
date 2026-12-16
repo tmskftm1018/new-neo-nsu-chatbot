@@ -25,6 +25,7 @@ export function attachLocalBridge(web = false) {
     settings: () => call("settings"),
     saveSettings: input => call("save-settings", input),
     notice: input => call("notice", input.attachment ? { ...input, attachment: { ...input.attachment, bytes: asBase64(input.attachment.bytes) } } : input),
+    autoNotices: command => call("auto-notices", command),
     campusStatus: () => call("campus-status"),
     refreshCampus: task => task ? call("refresh-campus", task) : call("refresh-campus"),
     guideCoverage: task => task ? call("guide-coverage", task) : call("guide-coverage"),

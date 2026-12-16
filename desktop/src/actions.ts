@@ -1,4 +1,6 @@
 import {recordCoverage,reconcileFields} from "./field-review.ts";
+import {createAutoNotices} from "./auto-notices.ts";
+import {groundedSlots} from "./notice-slots.ts";
 import {inQuestionTurn, intentOf} from "./turn-plan.ts";
 import {localEditionAnswer} from "./local-edition-action.ts";
 import type {LocalEditionCapability} from "./local-edition-action.ts";
@@ -44,7 +46,7 @@ type Handler = (...input: unknown[]) => Promise<unknown> | unknown;
 export function createActions(store: Omit<ContextStore, "readStore">, directory?: string, providersFor = createProviders,
   sources?: { catalog: ReturnType<typeof createCampusCatalog>; guides: ReturnType<typeof createCampusInfoSources>; agencyReader?: Pick<Reader,"read">; unifiedExtractor?: UnifiedExtractor; localEdition?:LocalEditionCapability }) {
   const { addHistory, connection, credentials, history, removeHistory, updateSettings } = store;
-  const catalog = sources?.catalog ?? createCampusCatalog(directory, reader);
+  const catalog = sources?.catalog ?? createCampusCatalog(directory, reader, undefined,()=>auto?.prepared()??[]);
   const guideIndex = sources?.guides ?? createCampusInfoSources(reader, undefined, directory);
   const vectorSearch = directory ? createVectorSearch(directory) : undefined;
   const handlers = new Map<string, Handler>();
@@ -57,6 +59,11 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
   let geminiRetryAt = 0;
   let unavailableUntil = 0;
   const reserveGemini=createRequestWindow();
+  const auto=directory?createAutoNotices(directory,{
+    idle:()=>!active&&Date.now()>=Math.max(geminiRetryAt,unavailableUntil),
+    connection, provider:async()=>providersFor(await credentials(false)),
+    reserve:model=>!reserveGemini(model)?.wait
+  }):undefined;
   const snapshot = () => progress ? { ...progress, elapsed: Date.now() - started } : null;
 
   function handle(action: string, callback: Handler) { handlers.set(action, callback); }
@@ -89,6 +96,7 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
 
   async function research<T>(run: (signal: AbortSignal) => Promise<T>) {
     if (active) throw new AppError("진행 중인 조사부터 끝내거나 중단해 주세요.");
+    auto?.interrupt();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new AppError("조사 시간이 길어졌어요. 조건을 좁혀 다시 시도해 주세요.")), 130_000);
     active = controller;
@@ -128,6 +136,13 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
       return items;
     });
     handle("remove", async id => { await removeHistory(z.string().uuid().parse(id)); agencyMemo.clear(); rowMemo.clear(); return null; });
+    handle("auto-notices", async raw=>{
+      if(!auto)throw new AppError("로컬 앱에서만 사용할 수 있어요.");
+      const cmd=z.union([z.enum(["pulse","pause","resume","refresh"]),z.literal(0),z.literal(3),z.literal(6),z.literal(12)]).parse(raw);
+      const status=await auto.command(cmd);
+      for(const p of status.previews)allowedDocumentLinks.set(p.url,new Set());
+      return status;
+    });
     handle("campus-status", () => catalog.status());
     handle("refresh-campus", raw => {
       const task = z.enum(["bodies", "images"]).optional().parse(raw);
@@ -193,7 +208,10 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
           stats.modelCalls++;
           try { return await provider.ask(...args); }
           catch (error) {
-            if(error instanceof ModelUnavailableError && /\((429|503)\)/.test(error.message))stats.modelNotice=error.message;
+            if(error instanceof ModelUnavailableError && /\((429|503)\)/.test(error.message)){
+              stats.modelNotice=error.message;
+              if(error.message.includes("(429)"))await auto?.onModelError(error).catch(()=>{});
+            }
             if(error instanceof ModelUnavailableError && error.message.includes("(503)")){
               unavailableUntil=Date.now()+30_000;
               degraded=true;
@@ -348,6 +366,16 @@ export function createActions(store: Omit<ContextStore, "readStore">, directory?
           const body=await verifyBody(article);
           if(body)return body;
           if(prior && coveredEvent(input.text,prior,[article]))return;
+          // Reuse selected lines only when the ordinary parser independently
+          // resolves every requested field on the same current publication.
+          if(auto&&identifiableSlots(input.text).length>=2){
+            const local=groundedSlots(input.text,now,article);
+            if(local&&!missingSlots(local).length&&!local.fieldChecks?.some(f=>f.state!=="verified")&&
+              auto.covers(article,local.sections.map(s=>s.text))){
+              selected=local;
+              return local;
+            }
+          }
           if(connection().gemini&&!degraded&&Date.now()>=geminiRetryAt){
             try {
               const answer=await selectArticleRows(input.text,now,article,providers,signal,

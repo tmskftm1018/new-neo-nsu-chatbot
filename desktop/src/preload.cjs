@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("contextLens", {
   settings: () => ipcRenderer.invoke("lens:settings"),
   saveSettings: input => ipcRenderer.invoke("lens:save-settings", input),
   notice: input => ipcRenderer.invoke("lens:notice", input),
+  autoNotices: command => ipcRenderer.invoke("lens:auto-notices", command),
   campusStatus: () => ipcRenderer.invoke("lens:campus-status"),
   refreshCampus: task => ipcRenderer.invoke("lens:refresh-campus", task),
   guideCoverage: task => ipcRenderer.invoke("lens:guide-coverage", task),
