@@ -2,7 +2,9 @@
 
 학생이 한 번에 여러 가지를 물으면 남서울대 공개 자료에서 항목별로 답을 찾고, 확인한 내용과 원문 링크를 함께 보여주는 학생 개발 프로젝트입니다.
 
-**[발표 자료 바로가기](docs/presentation/README.md)** · [비교 그래프 PNG](docs/presentation/비교.png) · [실험 보고서](docs/presentation/결과.md) · [실제 답변과 채점 근거](docs/presentation/채점.md)
+**[경진대회 발표안 · 6장, 5분](docs/presentation/README.md)** · [작동 원리·사용 기술·수치 계산법](docs/presentation/기술과-측정.md) · [비교 그래프 PNG](docs/presentation/비교.png) · [실험 보고서](docs/presentation/결과.md) · [실제 답변과 채점 근거](docs/presentation/채점.md)
+
+발표 순서는 팀명 및 발표 제목 → 아이디어 소개 → 개발 방법과 비교 실험 → 서비스 시연입니다. [발표 가이드](docs/presentation/README.md)에는 장별 멘트와 시연 질문, [기술과 측정](docs/presentation/기술과-측정.md)에는 코드 위치와 문항별 채점, 엑셀 계산식이 있습니다.
 
 ## 2026년 12월 16일 최종 비교
 
