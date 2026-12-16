@@ -1,3 +1,4 @@
+import { fixtureEmail, fixturePhone } from "./synthetic-contact.mts";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -28,11 +29,11 @@ test("bulk requests retain only available, readable public entries on the reques
   const list = [pub,...[{is_readable:0},{is_readable:undefined},{is_deleted:1},{is_private:1},{is_available:0},{board_id:3}]
     .map(fields => ({...pub, body:"제외", ...fields}))];
   assert.deepEqual(parsePublicBodies({total_count:list.length,list},2).map(r=>r.html), ["허용"]);
-  const hint = summarizeBody("<style>제외</style><p>학습 도우미</p><div hidden>비공개</div><img src='file' alt='포스터'><p>sample@abc.com 010-1234-1234</p>");
+  const hint = summarizeBody("<style>제외</style><p>학습 도우미</p><div hidden>비공개</div><img src='file' alt='포스터'><p>" + fixtureEmail + " " + fixturePhone("-") + "</p>");
   assert.ok(hint.image);
   assert.match(hint.text,/도우미/);
   assert.match(hint.text,/포스터/);
-  assert.doesNotMatch(hint.text,/제외|비공개|sample|abc|\d/);
+  assert.doesNotMatch(hint.text,/제외|비공개|sample|example|invalid|\d/);
 });
 
 test("index resumes missed pages, skips stale titles and prunes changed or removed entries",async t=>{

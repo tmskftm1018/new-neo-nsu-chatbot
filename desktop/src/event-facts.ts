@@ -1,3 +1,4 @@
+import {intentOf, planned} from "./turn-plan.ts";
 import { singlePublication, missingSlots } from "./notice-slots.ts";
 import type { CampusCatalog } from "./campus-catalog.ts";
 import { contextChunks } from "./context-chunks.ts";
@@ -88,20 +89,22 @@ export function eventSearch(q:string, now:string, named=false) {
 
 // Use unit-bearing text and role labels rather than fixed values, school
 // program names, article IDs or one selector for each question.
-export function requestedFacts(question:string){
+export const requestedFacts=planned(deriveRequestedFacts);
+function deriveRequestedFacts(question:string){
   const q=key(question);
   const fields:Match[]=[];
   const add=(heading:string,test:Match["test"])=>fields.push({heading,test});
-  if(/몇명|모집인원|정원|참여인원|인원수/.test(q))add("인원",s=>/\d+\s*명(?!칭)/.test(s)&&!/명단|문의|명당/.test(s));
+  const intent=intentOf(question);
+  if(intent.participants)add("인원",s=>/\d+\s*명(?!칭)/.test(s)&&!/명단|문의|명당/.test(s));
   if(/몇회(?!차)|몇번|횟수/.test(q))add("횟수",s=>/(?:총|전체|매주|모두)\s*\d+\s*회(?!차)/.test(s));
-  if(/몇호|호실|어디서|어디였|어느홀|어느강의실|장소|위치/.test(q))add("장소",s=>/장소|위치|강의실|호실|\d+(?:-\d+)?호(?!선|관)/.test(s) && (!/몇호|호실/.test(q)||/\d+(?:-\d+)?호/.test(s)));
+  if(intent.venue||/호실/.test(q))add("장소",s=>/장소|위치|강의실|호실|\d+(?:-\d+)?호(?!선|관)/.test(s) && (!/몇호|호실/.test(q)||/\d+(?:-\d+)?호/.test(s)));
   if(/마일리지|몇점|포인트|백분율|성적기준/.test(q))add("점수",s=>/\d+(?:\.\d+)?\s*(?:점|포인트|%)/.test(s)&&(!/마일리지/.test(q)||/마일리지/.test(s)));
   if(/이수학점|몇학점|최소학점|학점기준/.test(q))add("학점",s=>/\d+\s*학점/.test(s));
   if(/몇과목|과목수/.test(q))add("과목 수",s=>/\d+\s*과목/.test(s));
   if(/영향|증상|불편/.test(q))add("영향",s=>/증상|영향|접속\s*불가|이용\s*불가|서비스\s*중단/.test(s));
   if(/장비|원인|사유|이유|작업내용/.test(q))add("작업 내용",s=>/교체|사유|원인|이유|작업\s*내용|작업.{0,40}(?:고려|필요|소요)/.test(s));
   if(/며칠전|몇일전|사전신청기한/.test(q))add("신청 기한",s=>/\d+\s*일\s*전/.test(s));
-  if(/어디에|제출처|접수처/.test(q))add("접수처",s=>/(?:센터|처|부|팀|실|과)(?:를|에|으로|\s*방문)/.test(s)&&/신청|제출|방문|접수/.test(s));
+  if(intent.destination&&!/어디(?:에|서|에서)?신청|신청은?어디/.test(q))add(/제출|내야|보내/.test(q)?"제출처":"접수처",s=>/(?:센터|처|부|팀|실|과)(?:를|에|으로|\s*방문)/.test(s)&&/신청|제출|방문|접수/.test(s));
   if(/고지서|출력/.test(q)&&/언제|출력일|몇시/.test(q))add("출력 가능 시점",s=>/출력/.test(s)&&eventDate.test(s));
   if(/심사/.test(q)&&/시작|언제|기간/.test(q))add("심사 시점",s=>/심사/.test(s)&&/부터|시작|기간/.test(s));
   if(/며칠부터|언제부터언제|마지막날|운영기간|개방기간|납부기간/.test(q))add("기간",s=>labelTime.test(s)&&eventDate.test(s)&&/[~∼～]|부터/.test(s)&&!/출력/.test(s));
@@ -114,7 +117,7 @@ export function requestedFacts(question:string){
     const unique=fields.filter(f=>
       !(f.heading==="일시"&&structured.some(v=>/신청 기간|참여 기간/.test(v.heading)))&&
       !(f.heading==="장소"&&structured.some(v=>v.heading==="참여 방법"))&&
-      !(f.heading==="접수처"&&structured.some(v=>v.heading==="제출처")));
+      !(/^(접수처|제출처)$/.test(f.heading)&&structured.some(v=>v.heading==="제출처")));
     // For a single field, leave the existing specialist route in charge.
     if(unique.length+structured.length>=2)return [...unique,...structured];
   }
@@ -147,6 +150,8 @@ function matchedSections(q:string,b:Bundle,fields:Match[],tokens:string[]){
   const missing:string[]=[];
   for(const field of fields){
     let matches=lines.filter(field.test);
+    if(field.heading==="일시"&&intentOf(q).eventTime)
+      matches=matches.filter(s=>!/신청|접수|마감|제출|납부/.test(s));
     if(event && !key(b.title).includes(event) && /장소|일시|기간/.test(field.heading))
       matches=matches.filter(s=>key(s).includes(event));
     if(group && !key(b.title).includes(group))
@@ -254,7 +259,7 @@ export async function readEventFacts(campus:Pick<CampusCatalog,"search">,input:N
     const revision=relevantChange(q,target.tokens,candidates.map(b=>b.title));
     if(candidates.length&&!found.bundles.some(b=>revision(b.title))){
       const answer=singlePublication(q,checkedAt,candidates);
-      if(answer&&(!missingSlots(answer).length||!direct||direct.notes.some(n=>n.startsWith("공식 원문으로 확인하지 못한")))){
+      if(answer&&(!missingSlots(answer).length||!direct||missingSlots(direct).length)){
         if(found.note?.includes("실시간 검색 응답"))answer.notes.push("일부 게시판은 저장된 자료를 사용했어요.");
         return answer;
       }
@@ -306,5 +311,6 @@ export function extractEventFacts(q:string,checkedAt:string,bundles:Bundle[],not
   if(note?.includes("실시간 검색 응답"))notes.push("일부 게시판은 저장된 자료를 사용했어요.");
   if(first.missing.length)notes.push("공식 원문으로 확인하지 못한 항목이 있어요. "+first.missing.join(" · "));
   return {kind:"campus-info",title:b.title,question:q,format:"list",checkedAt,
+    fieldChecks:fields.map(f=>({name:f.heading,state:first.sections.some(s=>s.heading.split(" · ").includes(f.heading))?"verified":"missing"})),
     sections:first.sections,notes,sources:[{label:b.title,url:b.url}]};
 }

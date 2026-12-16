@@ -111,11 +111,11 @@ function rulePassages(rule: CampusRule, notices: Bundle[], guides: Bundle[]): Ci
 }
 
 export function answerCampusRule(rule: CampusRule, notices: Bundle[], guides: Bundle[]): {
-  sections: CampusInfoResult["sections"]; missing: string[];
+  sections: CampusInfoResult["sections"]; missing: string[]; conflicts:string[];
 } {
   const passages = rulePassages(rule, notices, guides);
   const sections: CampusInfoResult["sections"] = [];
-  const missing: string[] = [];
+  const missing: string[] = [], conflicts:string[]=[];
   for (const field of rule.fields) {
     const candidates = new Map<string, Evidence>();
     for (const row of passages) {
@@ -127,11 +127,12 @@ export function answerCampusRule(rule: CampusRule, notices: Bundle[], guides: Bu
       }
     }
     if (candidates.size !== 1) {
+      if(candidates.size>1)conflicts.push(field.heading);
       missing.push(field.heading);
       continue;
     }
     const [[text, evidence]] = candidates;
     sections.push({ heading: field.heading, text, evidence: [evidence] });
   }
-  return { sections, missing };
+  return { sections, missing, conflicts };
 }

@@ -1,3 +1,4 @@
+import {planned} from "./turn-plan.ts";
 import { academicTerm } from "./academic-notices.ts";
 import type { Bundle } from "./documents.ts";
 
@@ -76,7 +77,8 @@ export function regularLibraryQuestion(q:string){
 
 // The user's constraints must survive even when a generated search term omits them.
 // A date describing a personal situation or a proposed answer is not a notice ID.
-export function noticeScopeGuard(question:string) {
+export const noticeScopeGuard=planned(deriveScope);
+function deriveScope(question:string) {
   const compare = /비교(?!과)|차이|맞아|맞나요|사실|학번|입학한|입학생|전역|졸업예정/.test(question);
   const year = !compare ? single(years(question)) : undefined;
   const term = !compare ? academicTerm(question,true) : undefined;

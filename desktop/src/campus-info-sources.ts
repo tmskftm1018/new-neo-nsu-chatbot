@@ -494,6 +494,15 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
   }
 
   async function readTarget(target: Target, signal: AbortSignal, question?: string, confinedOrigin?:string, store = true, guideIdentity?:string) {
+    signal.throwIfAborted();
+    if(store&&question&&!confinedOrigin&&!guideIdentity&&canReuseFreshGuide(question)&&
+       !isAdmissionsQuestion(question)&&!thesis.test(question)&&!thesis.test(target.title)&&
+       !/센터|지원처|상담소|연구소|지원실|공고|게시판|양식|규정집|다운로드/.test(target.title)&&
+       !/학기|모집|공고|학년도|장학|선발|일정/.test(question)&&planQuestion(question).fields.length){
+      const cached=bodyCache.read(target);
+      if(cached&&officialCampusUrl(cached.url)&&!missingAspects(question,cached.passages).length&&
+         noticeScopeGuard(question).validBundle(cached))return cached;
+    }
     const bundle = await fetchTarget(target, signal, question, confinedOrigin,guideIdentity);
     coverage.checked(target, bundle);
     if(store)bodyCache.remember(target,bundle);
@@ -519,12 +528,12 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
 
   // Offline evidence must come from one verified guide, under its original
   // authority. Do not fetch, supplement from the catalogue or mix snapshots.
-  async function snapshot(topic:string,signal:AbortSignal) {
+  async function snapshot(topic:string,signal:AbortSignal,historical=true) {
     await ready;
     signal.throwIfAborted();
     const route=libraryGuideRoute(topic);
-    if(route&&!route.calendar&&!noticeScopeGuard(topic).year){
-      return cachedGuide(new URL(library).origin,{...route,guideScore:route.score},true);
+    if(route&&!route.calendar&&!noticeScopeGuard(topic).year&&(historical||route.loan&&!route.rooms)){
+      return cachedGuide(new URL(library).origin,{...route,guideScore:route.score},historical);
     }
     if(route||!isTypedGuideRequest(topic))return;
     const previous=await coverage.status();
@@ -534,7 +543,21 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     if(!office?.exact)return;
     return cachedGuide(new URL(office.office.url).origin,{
       ...office,guideScore:t=>office.publicGuide(t)?office.guideScore(t):0,
-    },true);
+    },historical);
+  }
+
+  // A fresh, complete static service guide can answer a routine question
+  // before fetching navigation menus or unrelated notice boards.
+  async function freshGuide(question:string,signal:AbortSignal) {
+    if(!canReuseFreshGuide(question)||isAdmissionsQuestion(question)||thesis.test(question)||
+       relatedDepartments(question).length||noticeScopeGuard(question).named||
+       /일정|선발|모집|장학|정규|학기|대상자|비교|자격|신청|서류|예외|제외/.test(question))return;
+    const b=await snapshot(question,signal,false);
+    if(!b||!officialCampusUrl(b.url)||missingAspects(question,b.passages).length||
+       !noticeScopeGuard(question).validBundle(b))return;
+    const group=question.match(/대학원생|학부생|졸업생|신입생|재학생|휴학생|교직원/g)??[];
+    if(group.some(g=>!b.passages.some(p=>p.text.includes(g))))return;
+    return b;
   }
 
   async function updateCoverage(task: "scan" | "read" | "retry", signal: AbortSignal) {
@@ -781,7 +804,7 @@ export function createCampusInfoSources(reader: Reader, api: Sources = sources, 
     return asOfficialCampusBundle(await reader.read(address, "남서울대학교 공식 자료", signal));
   }
 
-  return { search, snapshot, guidePrimePlan, primeGuideBody, primeRegisteredCmsGuideBody, direct, updateCoverage, coverageStatus: coverage.status, hasLink: coverage.hasLink };
+  return { search, snapshot, freshGuide, guidePrimePlan, primeGuideBody, primeRegisteredCmsGuideBody, direct, updateCoverage, coverageStatus: coverage.status, hasLink: coverage.hasLink };
 }
 
 export type CampusInfoSources = ReturnType<typeof createCampusInfoSources>;

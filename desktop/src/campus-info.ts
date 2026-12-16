@@ -1,6 +1,6 @@
 import {storedGuideTopic} from "./campus-guide-cache.ts";
 import { noticeScopeGuard, sameNamedInstitution } from "./notice-scope.ts";
-import { eventSearch } from "./event-facts.ts";
+import { eventSearch,extractEventFacts } from "./event-facts.ts";
 import { selectArticleRows } from "./article-rows.ts";
 import { certificateGuide } from "./certificate-guide.ts";
 import {pairedValues} from "./paired-values.ts";
@@ -217,11 +217,28 @@ function officialContactSections(question: string, passages: Map<string, Passage
 
 export async function readStoredCampusGuide(
   sources:Pick<CampusInfoSources,"snapshot">,input:NoticeInput,signal:AbortSignal,checkedAt=new Date().toISOString(),
+  notices?:Partial<Pick<CampusCatalog,"savedNotices"|"savedLinks">>,
 ):Promise<CampusInfoResult|undefined>{
-  if(input.kind!=="text"||input.attachment||input.verify)return;
   const topic=storedGuideTopic(input.text);
-  if(!topic)return;
-  const cached=await sources.snapshot(topic,signal);
+  if(topic===undefined)return;
+  signal.throwIfAborted();
+  // A restriction on sources is binding, including when the date cannot
+  // be established offline. Never drop into the normal research route.
+  const canRead=input.kind==="text"&&!input.attachment&&!input.verify&&!!topic&&!/https?:|20\d{2}|[12]\s*학기|작년|지난|내년|다음\s*학기/i.test(topic);
+  const cached=canRead&&sources.snapshot?await sources.snapshot(topic,signal):undefined;
+  if(!cached&&notices?.savedNotices&&input.kind==="text"&&!input.attachment&&!input.verify&&
+     topic&&!/https?:|작년|지난|내년|다음\s*학기|바뀌|정정|최신|현재|오늘|이번|연장|지금/.test(topic)){
+    const stored=await notices.savedNotices(topic,signal);
+    const answer=extractEventFacts(topic,checkedAt,stored.map(row=>row.bundle));
+    const source=answer&&stored.find(row=>row.bundle.url===answer.sources[0]?.url);
+    if(answer&&source){
+      const stamp=new Date(source.fetchedAt).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"});
+      return {...answer,question:input.text,storedOnly:true,scopeLabel:"저장된 공지 · 현재 적용 여부 미확인",
+        notes:[...answer.notes,"저장된 공지 본문은 "+stamp+" (한국 시간)에 확인했어요. 현재도 같은지는 확인하지 않았어요."]};
+    }
+  }
+  const links=!cached&&input.kind==="text"&&!input.verify&&!input.attachment&&notices?.savedLinks
+    ?await notices.savedLinks(topic,signal):[];
   const excerpt=cached&&shortSourceExcerpts(topic,cached.passages);
   // Snapshot retrieval already checks the requested fields against this
   // single page. Korean spacing may still disagree with excerpt term search.
@@ -231,15 +248,15 @@ export async function readStoredCampusGuide(
   }))??[];
   return {
     kind:"campus-info",title:cached?.title??"저장된 공식 안내",question:input.text,checkedAt,format:"overview",
-    scopeLabel:"저장된 안내 · 현재 적용 여부 미확인",
+    storedOnly:true,scopeLabel:"저장된 안내 · 현재 적용 여부 미확인",
     sections:excerpt?[{...excerpt,heading:"저장된 공식 원문 발췌"}]:verbatim,
-    sources:cached?[{url:cached.url,label:cached.title}]:[],
-    notes:cached?cached.notices:["저장된 공식 안내에서 질문에 맞는 원문을 찾지 못했어요. 현재 적용되는 내용은 확인하지 않았어요."],
+    sources:cached?[{url:cached.url,label:cached.title}]:links,
+    notes:cached?cached.notices:links.length?["저장된 목록에서 관련 공지 제목만 찾았어요. 본문과 현재 적용 여부는 확인하지 않았어요."]:["저장된 공식 안내에서 질문에 맞는 원문을 찾지 못했어요. 현재 적용되는 내용은 확인하지 않았어요."],
   };
 }
 
 export async function runCampusInfo(
-  sources: Pick<CampusInfoSources, "search">,
+  sources: Pick<CampusInfoSources, "search"> & Partial<Pick<CampusInfoSources,"freshGuide">>,
   providers: Pick<Providers, "ask">,
   question: string,
   signal: AbortSignal,
@@ -309,7 +326,9 @@ export async function runCampusInfo(
     return (await notices.search(question, signal, question, { accepts, discoverTitles: guard.named?accepts:undefined,
       preferNamed:true, narrowTitles:focus?.narrowTitles, methodOnly:focus?.methodOnly })).bundles;
   };
-  const [candidates, related] = await Promise.all([
+  const saved=!academic&&!seasonal&&!admission&&!examples&&!archiveScope&&!relatedAcademic.length&&rule?.source!=="academic"
+    ? await sources.freshGuide?.(question,signal) : undefined;
+  const [candidates, related] = saved ? [[] as Bundle[],{bundles:[saved] as Bundle[],departments:[] as string[],missed:0}] as const : await Promise.all([
     datedNotices(),
     academic || seasonal || rule?.source === "academic" ? Promise.resolve({ bundles: [], departments: [], missed: 0 }) : sources.search(question, signal),
   ]);
@@ -378,7 +397,9 @@ export async function runCampusInfo(
     return result;
   }
   if (rule) {
-    const { sections, missing } = answerCampusRule(rule, noticeBundles, answerSources);
+    const { sections, missing, conflicts } = answerCampusRule(rule, noticeBundles, answerSources);
+    result.fieldChecks=rule.fields.map(({heading:name})=>({name,state:conflicts.includes(name)?"conflict":missing.includes(name)?"missing":"verified"}));
+    result.checkSource="rule";
     result.title = rule.title;
     result.format = "list";
     result.sections = sections;
@@ -575,6 +596,7 @@ export async function runCampusInfo(
     const local=await exactLocalAnswer();
     if(local){
       result.title=local.title;
+      result.fieldChecks=local.fieldChecks;
       result.sections=local.sections;
       result.sources=local.sources;
       notes.push(...local.notes,error.message);
@@ -628,6 +650,11 @@ export async function runCampusInfo(
   if (run)run.stats.review={total:output.sections.length,kept:approved.length,filtered:removed,filled:filled.length};
   const missing=fields.filter(field=>!result.sections.some(section=>fieldAnswered(field,section.heading,section.text,section.evidence)));
   const missingNames=[...new Set([...ordered.missing,...missing.map(field=>field.label)])];
+  const requested=[...new Set([...planQuestion(question).fields,...fields.map(f=>f.label)])];
+  if(requested.length>1||fields.length){
+    result.checkSource="aspects";
+    result.fieldChecks=requested.map(name=>({name,state:missingNames.includes(name)?(conflicts.length?"conflict":"missing"):"verified"}));
+  }
   if(missingNames.length)notes.unshift("공식 원문으로 확인하지 못한 항목이 있어요. "+missingNames.join(" · "));
   if(conflicts.length){
     result.format="overview";
@@ -650,7 +677,7 @@ export async function runCampusInfo(
       const additions=local.sections.filter(s=>!s.evidence.some(c=>existing.some(e=>e.quote.includes(c.quote)||c.quote.includes(e.quote))));
       if(additions.length){
         result.sections.push(...additions);
-        if(!existing.length){result.title=local.title;result.sources=local.sources;}
+        if(!existing.length){result.title=local.title;result.sources=local.sources;result.fieldChecks=local.fieldChecks;result.checkSource=undefined;}
         notes.push("같은 공식 원문에서 빠진 항목을 다시 확인했어요.");
       }
     }

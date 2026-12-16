@@ -1,3 +1,4 @@
+import {intentOf} from "./turn-plan.ts";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,15 +15,12 @@ const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_RECORD = 96 * 1024;
 const MAX_ENTRIES = 96;
 const bytes = (data: unknown) => Buffer.byteLength(JSON.stringify(data));
-const revision = /최신|현재|지금|오늘|내일|모레|요즘|이번|최근|다음|지난|올해|작년|개정|변경|바뀌|바뀐|바뀌었|정정|개편|갱신|새로|수정|취소|폐지|연장s*(?:운영|공고|공지|신청|기간)|중단|재개|휴관|방학|시험s*기간|공휴일|예정|마감|접수s*(?:중|날짜|기간|일정)|(?:신청|모집|발표)s*(?:날짜|기간|일정)|20\d{2}|[12]\s*학기|\d{1,2}\s*월\s*\d{1,2}\s*일/i;
-const snapshotIntent = /(?:(?:저장|보관)(?:된\s*(?:공식\s*)?(?:원문|안내|자료|본문|페이지)|본)|캐시)\s*(?:만(?:으로)?|기준(?:으로)?|에서(?:만)?)(?![가-힣])/g;
-export function storedGuideTopic(question: string) {
-  const normalized = question.normalize("NFKC");
-  const topic = normalized.replace(snapshotIntent, "").trim();
-  return topic !== normalized.trim() && topic && !revision.test(topic) && !/https?:/i.test(topic) ? topic : undefined;
+export function storedGuideTopic(question:string) {
+  const intent=intentOf(question);
+  return intent.storedOnly ? intent.topic : undefined;
 }
-export const canReuseFreshGuide = (question: string) => !revision.test(question.normalize("NFKC")) &&
-  !/https?:|링크|첨부|다운로드|요강|정확한\s*일정|운영\s*시간|개관|폐관|몇\s*시/i.test(question);
+export const canReuseFreshGuide=(question:string)=>!intentOf(question).current &&
+  !/https?:|링크|첨부|다운로드|요강|정확한\s*일정|20\d{2}|[12]\s*학기|\d{1,2}\s*월\s*\d{1,2}\s*일|휴무|방중|운영\s*중|공지|신청\s*가능/i.test(question.normalize("NFKC"));
 
 // Only static routes that the existing first-party menus can discover. No
 // arbitrary queries, member pages, binary resources or cross-origin aliases.

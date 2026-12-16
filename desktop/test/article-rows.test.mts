@@ -1,3 +1,4 @@
+import { fixturePhone } from "./synthetic-contact.mts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {selectArticleRows} from "../src/article-rows.ts";
@@ -13,7 +14,7 @@ const url="https://www.nsu.ac.kr/?m1=page_board_detail&menu_id=186&board_content
 const doc=(text,name=title)=>({url,title:name,notices:[],links:[],passages:[{
   kind:"official",title:name,url,postedAt:"2026-09-08",id:"a",text
 }]});
-const body="1.인원: 총 60명 2.참가비: 1인당 2만 원 3.문의: 010 0000 0000";
+const body="1.인원: 총 60명 2.참가비: 1인당 2만 원 3.문의: " + fixturePhone(" ");
 const selection=(a="몇 명",b="참가비",ids=[1,2])=>({sameTopic:true,complete:true,
   answers:[{part:a,rows:[ids[0]]},{part:b,rows:[ids[1]]}]});
 function model(data){

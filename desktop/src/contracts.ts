@@ -52,6 +52,9 @@ export type NoticeSchedule = { start?: string; end?: string; originalEnd?: strin
 export type AgencyGuide = { agency: string; topic: string; field: string; evidence: Evidence[]; };
 export type NoticeResult = { agencyGuide?: AgencyGuide; kind: "notice"; title: string; checkedAt: string; items: Claim[]; conditions: Eligibility[]; applyUrl?: string; notes: string[]; schedule?: NoticeSchedule };
 export type CampusInfoResult = {
+  fieldChecks?: {name:string; state:"verified"|"missing"|"conflict"}[];
+  checkSource?:"rule"|"aspects";
+  storedOnly?:boolean;
   agencyGuide?: AgencyGuide;
   kind: "campus-info"; title: string; checkedAt: string; question: string;
   format: z.infer<typeof campusAnswerSchema>["format"];

@@ -1,3 +1,4 @@
+import { fixtureEmail } from "./synthetic-contact.mts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {completeSchoolAnswer} from "../src/answer-completion.ts";
@@ -71,7 +72,7 @@ test("the audit can select an original row without regenerating its digits",asyn
   for(const mode of ["valid","forged","wrong","unknown","ocr","private","duplicate"]){
     const q="2026년 하반기 창작지원단 장소와 참가비 알려줘";
     const fee="참가비 : 18,500원 (재료비 포함)";
-    const b=doc("장소 : 미래관 301호 ○ "+fee+" ○ 연락처 : test@example.org"+(mode==="duplicate"?" ○ "+fee:""));
+    const b=doc("장소 : 미래관 301호 ○ "+fee+" ○ 연락처 : " + fixtureEmail+(mode==="duplicate"?" ○ "+fee:""));
     if(mode==="ocr")b.passages[0].extraction="ocr";
     if(mode==="private")b.passages[0].kind="user";
     const r={kind:"campus-info",title,format:"list",checkedAt:now,notes:[],sources:[{label:title,url}],
@@ -83,7 +84,7 @@ test("the audit can select an original row without regenerating its digits",asyn
         const id=prompt.match(/\[(r\d+)\]참가비/)?.[1]??"r99";
         return schema.parse({missing:[{part:"참가비",passageId:mode==="wrong"?"r1":mode==="unknown"?"r100":id,quote:mode==="forged"?"참가비 : 1원":""}]});
       }}});
-    assert.ok(!seen.includes("test@example.org"));
+    assert.ok(!seen.includes(fixtureEmail));
     assert.equal(r.sections.length,mode==="valid"?2:1,mode);
     if(mode==="valid")assert.equal(r.sections[1].evidence[0].quote,fee);
   }

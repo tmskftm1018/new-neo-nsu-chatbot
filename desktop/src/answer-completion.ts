@@ -1,3 +1,4 @@
+import {reconcileFields} from "./field-review.ts";
 import {z} from "zod";
 import type {Evidence, HistoryItem, NoticeInput, ResearchStats} from "./contracts.ts";
 import type {CampusCatalog} from "./campus-catalog.ts";
@@ -10,7 +11,7 @@ import {noticeScopeGuard,sameNamedInstitution} from "./notice-scope.ts";
 import {campusPostingTime} from "./campus-dates.ts";
 import {academicTerm} from "./academic-notices.ts";
 import {planQuestion} from "./question-plan.ts";
-import {clockKey, missingSlots, singlePublication} from "./notice-slots.ts";
+import {clockKey, missingSlots, identifiableSlots, singlePublication} from "./notice-slots.ts";
 import {eventSearch,extractEventFacts,requestedFacts} from "./event-facts.ts";
 import {sourceFields,sourceLines} from "./source-fields.ts";
 
@@ -63,6 +64,8 @@ export function recoverNamedExcerpts(input:NoticeInput,result:Answer,documents:B
   if(!proof || !permitted(proof,input.text,result.checkedAt))return false;
   if(result.sections[0].evidence.some(e=>(e.publisherUrl??e.url)===url))return false;
   result.sections=direct.sections;
+  result.fieldChecks=direct.fieldChecks;
+  result.checkSource=undefined;
   result.title=direct.title;
   result.sources=[...direct.sources,...result.sources.filter(s=>s.url!==url)];
   result.notes.push("열어 본 공지 중 질문과 일치하는 원문을 표시했어요. 일부 후보는 확인하지 못했어요.");
@@ -117,11 +120,13 @@ function eligible(c:Context) {
   if(input.kind!=="text" || input.attachment || input.verify || q.length>320 || personal.test(q) ||
      remainingMs<6500 || result.title==="최근 공지" || /비교(?!과)|정정|연장|맞아|사실이야|명단|바뀌었/.test(q) ||
      result.notes.some(n=>/Gemini|사용 한도|AI 응답 형식|서로 달라|일치하지 않/.test(n)))return false;
+  if(result.kind==="campus-info"&&result.fieldChecks?.some(f=>f.state==="conflict"))return false;
   if(result.kind==="campus-info" && (result.followUp || result.sections.some(s=>/원문마다|충돌|서로 달라/.test(s.heading))))return false;
   if(result.kind==="notice" && result.items.some(i=>i.status==="conflict"||i.status==="contradicted"))return false;
   const partial=result.kind==="notice" && result.items.some(i=>i.status==="unknown"||i.status==="partial");
   const multi=/몇\s*[가-힣].{1,50}몇|(?:랑|하고|이며|이고|해서|이랑|와|과|고)\s+\S|[·,]|각각|그리고|또한|얼마|한도|제한/.test(q);
-  return partial||result.notes.some(n=>n.startsWith(unconfirmed))||!shown(result).length||
+  const incomplete=result.kind==="campus-info"&&result.fieldChecks?missingSlots(result).length>0:result.notes.some(n=>n.startsWith(unconfirmed));
+  return partial||incomplete||!shown(result).length||
     multi||planQuestion(q).fields.length>1||requestedFacts(q).length>1;
 }
 
@@ -329,13 +334,18 @@ export async function completeSchoolAnswer(c:Context){
       }
     }
     apply(gaps,local);
+    if(result.kind==="campus-info"&&result.fieldChecks){
+      reconcileFields(q,result);
+      for(const f of result.fieldChecks)if(f.state==="missing")pending.add(f.name);
+      stats.missing=Math.max(stats.missing,pending.size);
+    }
     // No generated text cannot be evidence of a complete answer. Give a
     // specific public topic one lookup even if the model missed every slot.
     if(!shown(result).length && !pending.size){
       for(const f of requestedFacts(q).slice(0,4))pending.add(f.heading);
       stats.missing=pending.size;
     }
-    if(pending.size && topic && run.reserve("공지",["누락 항목"])){
+    if(pending.size && topic && !result.notes.some(n=>/서로 달라|서로 일치하지|충돌/.test(n)) && run.reserve("공지",["누락 항목"])){
       stats.searched=true;
       const guard=noticeScopeGuard(q);
       const accepts=({title}:{title:string})=>guard.validTitle(title)&&key(title).includes(key(topic))&&!conflict.test(title);
@@ -365,6 +375,8 @@ export async function completeSchoolAnswer(c:Context){
     if(!signal.aborted && result.kind==="campus-info" && !shown(result).length){
       const direct=extractEventFacts(q,result.checkedAt,[...eligibleDocs,...c.documents.filter(b=>conflict.test(b.title))]);
       if(direct && !direct.notes.some(n=>n.startsWith(unconfirmed))){
+        result.fieldChecks=direct.fieldChecks;
+        result.checkSource=undefined;
         for(const s of direct.sections)result.sections.push(s);
         result.title=direct.title;
         result.format=direct.format;
@@ -394,37 +406,67 @@ export async function recoverPartialPublication(c:Pick<Context,"input"|"result"|
   const {result,input,signal,run}=c;
   if(result.kind!=="campus-info"||input.kind!=="text"||input.attachment||input.verify||result.sources.length!==1||
     result.followUp||personal.test(input.text)||c.remainingMs<6000||!result.sections.length)return false;
+  if(result.fieldChecks?.some(f=>f.state==="conflict"))return false;
   const missing=missingSlots(result);
   if(!missing.length||result.notes.some(n=>/충돌|서로 일치하지|정정|변경/.test(n)))return false;
+  signal.throwIfAborted();
   const origin=c.documents.find(b=>b.url===result.sources[0].url&&b.title===result.title);
   const q=input.text,now=result.checkedAt;
   const target=eventSearch(q,now,true);
-  if(!origin||!target||!permitted(origin,q,now)||!target.guard.year)return false;
+  if(!origin||!target||!permitted(origin,q,now))return false;
+  // Try the complete article and already-open copies before any network call.
+  const absorb=(best:ReturnType<typeof singlePublication>)=>{
+    if(!best)return false;
+    reconcileFields(q,best);
+    if(best.fieldChecks?.some(f=>f.state==="conflict")){
+      // A contradictory second source is a reason to withdraw the affected
+      // field, even when it also contains a previously missing value.
+      const conflictSlots=best.fieldChecks.filter(f=>f.state==="conflict");
+      const invalid=identifiableSlots(q).filter(slot=>conflictSlots.some(f=>f.name===slot.name));
+      result.sections=result.sections.filter(s=>!invalid.some(f=>f.test(s.text)||s.heading.split(" · ").includes(f.name)));
+      result.fieldChecks=[...(result.fieldChecks??[]).filter(f=>!conflictSlots.some(c=>f.name===c.name)),...conflictSlots];
+      reconcileFields(q,result);
+      return false;
+    }
+    if(missingSlots(best).length>=missingSlots(result).length||
+       !result.sections.every(s=>best.sections.some(r=>clockKey(r.text)===clockKey(s.text))))return false;
+    result.title=best.title;
+    result.sections=best.sections;
+    result.sources=best.sources;
+    result.fieldChecks=best.fieldChecks;
+    result.notes=[...result.notes.filter(n=>!n.startsWith(unconfirmed)),...best.notes.filter(n=>n.startsWith(unconfirmed))];
+    return true;
+  };
+  const exact=c.documents.filter(b=>b.title===origin.title&&permitted(b,q,now));
+  const local=singlePublication(q,now,exact,true);
+  absorb(local);
+  if(!missingSlots(result).length||result.fieldChecks?.some(f=>f.state==="conflict"))return false;
+  const year=target.guard.year??origin.title.match(/(?<!\d)20\d{2}(?=\s*(?:년|학년도))/)?.[0];
+  if(!year)return false;
   const anchors=target.tokens.filter(t=>t.length>=3&&key(origin.title).includes(t)&&
     !/학년도|프로그램|장학생|장학금|서류|신청|모집|세미나|대학생|교내|대학원|공모전|대회|교육과정|강의실|온라인|마일리지/.test(t));
-  if(!anchors.length)return false;
+  if(!anchors.length){
+    const pairs=target.tokens.filter(t=>t.length===2&&key(origin.title).includes(t)&&/^[가-힣]{2}$/.test(t)&&
+      !/학기|신청|방법|언제|행사|모집|전공|안내|대상|마감|위치|일시|인원|기간|공지|금액|참여|발표|주제|교내/.test(t));
+    if(new Set(pairs).size<2)return false;
+    anchors.push(...new Set(pairs));
+  }
   const title=(s:string)=>key(s.replace(/^\[[^\]]{1,22}\]\s*/,"")).replace(/(?:참가자|참여자|신청|모집|공고|안내)+$/,"");
   const accepts=({title:name,posted}:{title:string;posted:string})=>target.score(name,posted)>0&&
     anchors.every(t=>key(name).includes(t))&&(title(origin.title)===title(name)||conflict.test(name));
-  if(!run.reserve("공지",missing))return false;
+  if(!run.reserve("공지",missingSlots(result)))return false;
   const seen=new Set(c.documents.map(d=>d.url));
   const budget=AbortSignal.any([signal,AbortSignal.timeout(Math.min(12000,Math.floor(c.remainingMs-3000)))]);
   try{
     const keyword=anchors[0];
-    const more=await c.catalog.search(target.guard.year+" "+keyword,budget,q,{
-      keyword,exclude:seen,accepts,discoverTitles:accepts,listCandidates:true,methodOnly:true
+    const more=await c.catalog.search(year+" "+keyword,budget,q,{
+      keyword,exclude:seen,accepts,discoverTitles:accepts,listCandidates:true,methodOnly:false
     });
     budget.throwIfAborted();
     if(more.more||more.recentPosts?.some(p=>!p.bodyRead||conflict.test(p.title)))return true;
     const additional=more.bundles.filter(b=>!seen.has(b.url)&&accepts({title:b.title,posted:b.passages.find(p=>p.postedAt)?.postedAt??""}));
     if(!additional.length||additional.length>4||additional.some(b=>!permitted(b,q,now)))return true;
-    const best=singlePublication(q,now,[origin,...additional]);
-    if(best&&missingSlots(best).length<missing.length&&result.sections.every(s=>best.sections.some(r=>clockKey(r.text)===clockKey(s.text)))){
-      result.title=best.title;
-      result.sections=best.sections;
-      result.sources=best.sources;
-      result.notes=[...result.notes.filter(n=>!n.startsWith(unconfirmed)),...best.notes.filter(n=>n.startsWith(unconfirmed))];
-    }
+    absorb(singlePublication(q,now,[...exact,...additional],true));
   }catch{
     signal.throwIfAborted(); // bounded retry failure must not erase a verified row
   }

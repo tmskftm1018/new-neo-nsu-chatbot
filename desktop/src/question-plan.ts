@@ -1,3 +1,4 @@
+import {intentOf, planned} from "./turn-plan.ts";
 // Concept features are used only to find candidates. They never become evidence.
 const concepts: [string, RegExp][] = [
   [
@@ -49,7 +50,8 @@ export function conceptKeys(text: string) {
   return [...synonyms, ...concepts].flatMap(([key, re]) => (re.test(text) ? [key] : []));
 }
 
-export function planQuestion(text: string) {
+export const planQuestion=planned(derivePlanQuestion);
+function derivePlanQuestion(text: string) {
   const fields = concepts
     .filter(([, re]) => re.test(text))
     .sort((a, b) => text.search(a[1]) - text.search(b[1]))
@@ -61,6 +63,13 @@ export function planQuestion(text: string) {
     const date = fields.indexOf("신청 기간");
     if (date >= 0) fields.splice(date, 1);
   }
+  const intent=intentOf(text);
+  const discard=(name:string)=>{const i=fields.indexOf(name);if(i>=0)fields.splice(i,1);};
+  const include=(name:string)=>{if(!fields.includes(name))fields.push(name);};
+  if(intent.venue)include("위치");
+  else if(intent.destination)discard("위치");
+  if(intent.participants)include("인원");
+  if(intent.eventTime){discard("신청 기간");include("행사 일시");}
   const topics = synonyms.filter(([, re]) => re.test(text)).map(([key]) => key);
   if (topics.includes("복학") && !/휴학.{0,5}(?:과|이랑|비교)|복학.{0,6}휴학/.test(text)) {
     const index = topics.indexOf("휴학");
@@ -121,7 +130,9 @@ const indicators: Record<string, RegExp> = {
   "신청 대상":
     /(?:대상|자격|조건|제한).{0,50}(?:학생|재학|학년|대학|이수|졸업|휴학|전공|학부|누구나|무관)|(?:학생|학년|재학).{0,30}(?:신청|참여|지원)\s*(?:가능|불가)/,
   연락처: /0\d{1,2}[- )]\s*\d{3,4}[- ]\d{4}|내선\s*[:：]?\s*\d{3,4}|[\w.-]+@[\w.-]+\.[a-z]{2,}/i,
-  위치: /(?:위치|장소|주소).{0,30}(?:관|동|실|층|센터|대학|강당)|\d+\s*(?:호실|층)/,
+  인원: /(?:정원|인원|모집|선발|참가|회차별|대상|선착순).{0,40}\d+\s*명/,
+  "행사 일시": /(?:일시|일정|날짜|행사일|개최일|진행일).{0,45}\d{1,2}\s*(?:월|[./-])\s*\d{1,2}/,
+  위치: /(?:위치|장소|주소).{0,30}(?:관|동|실|층|센터|대학|강당|홀|온라인|비대면)|\d+\s*(?:호실|층)/,
   "운영 시간": /(?:운영|개방|평일|주말|하계|동계|개관|이용).{0,48}\d{1,2}\s*(?:시|:\d{2})/,
   금액: /무료|무상|\d[\d,.]*\s*(?:천|만|백만)?\s*원/,
   예외: /예외|제외|면제|불가|제한|대체/,

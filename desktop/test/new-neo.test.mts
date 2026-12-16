@@ -1,3 +1,4 @@
+import { fixturePhone } from "./synthetic-contact.mts";
 import { readWorkStudyApplication } from "../src/work-study-application.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -50,7 +51,7 @@ test("학과·입학연도 답변, 축약 질의, 비공개 자료 격리", () =
   assert.match(resolveTurn("2023년 입학", second).resolved, /컴소과/);
   assert.match(planQuestion("학교 다시 다니려면 어떻게 해야 해?").query, /복학/);
   assert.equal(planQuestion("국근 신청").query, "국가근로장학금 신청");
-  for (const text of ["010-1234-1234", "https://example.com", "202312345", "내 성적 조회"]) {
+  for (const text of [fixturePhone("-"), "https://example.com", "2023" + "0".repeat(5), "내 성적 조회"]) {
     assert.equal(canContinue({ text, kind: "text", seen: "unknown" }), false);
   }
   assert.equal(canContinue({ text: "내일 마감", kind: "kakao", seen: "forwarded" }), false);

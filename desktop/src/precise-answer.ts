@@ -6,7 +6,7 @@ import type { Bundle, Passage } from "./documents.ts";
 import { checkedRefs, conflictingProofs } from "./answer-review.ts";
 import { officialCampusUrl } from "./campus-info-sources.ts";
 import { noticeScopeGuard, sameNamedInstitution } from "./notice-scope.ts";
-import { clockKey, identifiableSlots, noticeLines } from "./notice-slots.ts";
+import { anchoredAttachment, clockKey, identifiableSlots, noticeLines } from "./notice-slots.ts";
 import { programScope } from "./program-scope.ts";
 import { queryTerms } from "./retrieval.ts";
 import { makeRetrievalProfile } from "./retrieval-evidence.ts";
@@ -293,11 +293,12 @@ function quotedRows(text:string){
     return rows.length?rows:[row];
   }))];
 }
-function officialRows(b:Bundle,now:string){
+function officialRows(b:Bundle,now:string,q:string){
   if(!officialCampusUrl(b.url)||revisions.test(b.title)||unsafe.test(b.title)||b.passages.length>350)return;
   const passages=new Map<string,Passage>();
   const candidates=new Map<string,{id:string;quote:string;role:string}>();
   for(const p of b.passages){
+    if((p.fileName||p.page||p.locator||p.url!==b.url)&&!anchoredAttachment(q,b,p))continue;
     if(p.kind!=="official"||p.extraction||!p.url||!officialCampusUrl(p.url)||
       (p.publisherUrl??p.url)!==b.url||p.title!==b.title||
       (p.postedAt&&!(campusPostingTime(p.postedAt)<=Date.parse(now)))||
@@ -334,7 +335,7 @@ function officialRows(b:Bundle,now:string){
 function scoreDocument(q:string,now:string,b:Bundle,fields:Field[]){
   const scope=readScope(q);
   if(!scope.title(b.title)||!scope.guard.validBundle(b))return;
-  const doc=officialRows(b,now);
+  const doc=officialRows(b,now,q);
   if(!doc)return;
   const sections=new Map<string,Section>();
   const rejected=new Set<string>();
@@ -457,7 +458,7 @@ function scopedTransaction(q:string,stage:Stage,docs:Bundle[],r:HistoryItem["res
   const audits:Audit[]=[];
   if(publications.length<=8&&!publications.some(b=>revisions.test(b.title))){
     for(const b of publications){
-      const doc=officialRows(b,r.checkedAt);
+      const doc=officialRows(b,r.checkedAt,q);
       if(!doc)continue;
       const byLabel:Audit["byLabel"]=new Map();
       for(const row of doc.candidates){
@@ -523,7 +524,7 @@ function verifyTeamIntake(q:string,result:HistoryItem["result"],docs:Bundle[]):C
   type Label=typeof labels[number];
   const settled=new Map<Label,Set<string>>(labels.map(label=>[label,new Set()]));
   const checked=exact.map(b=>{
-    const rows=officialRows(b,result.checkedAt);
+    const rows=officialRows(b,result.checkedAt,q);
     const fields=new Map<Label,Map<string,Evidence>>();
     if(!rows)return {b,fields};
     for(const row of rows.candidates){

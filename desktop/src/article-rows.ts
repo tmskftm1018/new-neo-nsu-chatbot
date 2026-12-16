@@ -1,4 +1,4 @@
-import { groundedSlots, identifiableSlots, type Slot } from "./notice-slots.ts";
+import { groundedSlots, identifiableSlots, missingSlots, type Slot } from "./notice-slots.ts";
 import {z} from "zod";
 import type {Bundle, Passage} from "./documents.ts";
 import type {CampusInfoResult} from "./contracts.ts";
@@ -292,7 +292,7 @@ export async function selectArticleRows(q:string,checkedAt:string,b:Bundle,provi
   if(!providers&&options.allowPartialLocal&&identifiableSlots(q).length>=2){
     signal.throwIfAborted();
     const answer=groundedSlots(q,checkedAt,b);
-    if(answer&&!answer.notes.some(n=>n.startsWith("공식 원문으로 확인하지 못한")))return answer;
+    if(answer&&(!missingSlots(answer).length||answer.fieldChecks?.some(f=>f.state==="conflict")))return answer;
     // Legacy labelled and table rows may be stronger than a prose parse.
     // Only prefer a complete, independently verified result from this URL.
     const legacy=await selectArticleRows(q,checkedAt,b,undefined,signal);
@@ -411,6 +411,7 @@ export async function selectArticleRows(q:string,checkedAt:string,b:Bundle,provi
   const unknown=!providers&&options.allowPartialLocal?slots.filter(slot=>!sections.some(section=>slot.test(section.evidence[0].quote))).map(slot=>slot.name):[];
   const note=providers?"같은 공식 공지에서 질문과 관련된 항목을 확인했어요.":"공식 공지의 관련 문구를 직접 발췌했어요. 일부 항목은 빠질 수 있어요.";
   return {kind:"campus-info",title:b.title,question:q,format:"list",checkedAt,sections,
+    fieldChecks:slots.map(slot=>({name:slot.name,state:sections.some(s=>s.evidence.some(e=>slot.test(e.quote)))?"verified":"missing"})),
     notes:[note,...(unknown.length?["공식 원문으로 확인하지 못한 항목이 있어요. "+unknown.join(" · ")]:[]),
       ...(recoveredFromIncomplete?["누락 후보를 원문에서 보완했어요. 모든 요청이 확인됐는지는 단정하지 않아요."]:[])],
     sources:[{label:b.title,url:b.url}]};

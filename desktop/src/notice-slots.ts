@@ -1,3 +1,4 @@
+import {intentOf, planned} from "./turn-plan.ts";
 import type { Bundle, Passage } from "./documents.ts";
 import type { CampusInfoResult } from "./contracts.ts";
 import { checkedRefs, conflictingProofs } from "./answer-review.ts";
@@ -44,7 +45,8 @@ function applicationRow(s:string) {
 }
 
 export type Slot={name:string; test:(text:string)=>boolean};
-export function identifiableSlots(question:string):Slot[]{
+export const identifiableSlots=planned(deriveIdentifiableSlots);
+function deriveIdentifiableSlots(question:string):Slot[]{
   const q=key(question);
   const parts:Slot[]=[];
   const add=(name:string,asked:boolean,accept:(s:string)=>boolean)=>{
@@ -58,9 +60,10 @@ export function identifiableSlots(question:string):Slot[]{
   const apply=/(?:신청|접수|모집)(?:은|는|을|이|가)?(?:기간|일정|일시|마감|기한|시작|언제|몇월|며칠|날짜)/.test(q)&&
     (!repayment||/(?:신청|접수|모집)(?:기간|마감|기한).{0,40}(?:환불|환급|반환|돌려)/.test(q));
   const submit=/(?:서류)?제출(?:마감|기한|기간|일시|일자)/.test(q);
-  const place=/장소|위치|어디서(?!신청|접수|제출)|어디야|어디였|어느홀|어느강의실|어느공간|몇호실|어느건물/.test(q);
+  const intent=intentOf(question);
+  const place=intent.venue;
   const regular=/정상(?:운영|근무|개방)|정상적으로(?:운영|근무)|원상복귀/.test(q);
-  const event=/개최일|행사일|언제개최|언제열렸|어느날|며칠에했|언제진행|진행일|일시|진행날짜/.test(q);
+  const event=intent.eventTime||/개최일|행사일|언제개최|언제열렸|어느날|며칠에했|언제진행|진행일|일시|진행날짜/.test(q);
   const weekday=/(?:무슨|어느|몇)요일/.test(q);
   const month=Number(q.match(/(?<!\d)(0?[1-9]|1[0-2])월/)?.[1]);
   const matchesMonth=(s:string)=>{
@@ -78,7 +81,7 @@ export function identifiableSlots(question:string):Slot[]{
     date.test(s)&&/까지|기한|마감/.test(s)&&times(s)&&!/(?:납부|수강신청)기간/.test(s));
   add("지원 대상 기간",/발생.{0,8}(?:이자|지원|비용)|(?:이자|지원).{0,16}(?:발생|해당기간)|지원(?:대상)?기간|지원범위/.test(q),
     s=>!applicationRow(s)&&dateSpan(s)&&/(?:지원|적용)(?:범위|대상기간|기간)|발생.{0,12}(?:이자|비용)|이자발생/.test(s));
-  add("인원",/인원|몇명|정원/.test(q),s=>/\d+명(?!당|칭)/.test(s)&&
+  add("인원",intent.participants,s=>/\d+명(?!당|칭)/.test(s)&&
     /^(?:회차별|회차당|선착순|대상|총|모집|선발|참여|참가|교육|운영|인원|정원|지원규모|선정)/.test(s)&&
     !/결원|초과|미달|취소/.test(s)&&(!/회차별|회차마다|회차당/.test(q)||/회차별|회차당|매회|회당|각회차|회차마다/.test(s)));
   add("참가 대상",/누가|누구|지원대상(?!기간)|신청대상|참여대상|모집대상|참가대상|신청자격|지원자격/.test(q),
@@ -89,6 +92,9 @@ export function identifiableSlots(question:string):Slot[]{
     /[가-힣a-z]{1,}관|[가-힣a-z]+홀|강당|[가-힣a-z]+실|센터|창구|호실|\d+(?:동|층|호)|교내|온라인|비대면|zoom|캠퍼스|공원|광장|체육관|강의동|대학|도서관|운동장|주소|건물|강의장/.test(s));
   add("운영 횟수",/몇회(?!차)|몇번|몇차례|횟수/.test(q),
     s=>/(?:총|전체|모두|횟수|회수)[:：-]?\d+(?:회(?!차)|번|차례)/.test(s)&&!/제한|가능횟수|허용|결석|지각/.test(s));
+  add("제출처",intent.destination&&/제출|접수처|내야|보내/.test(q),s=>
+    /^(?:서류|신청서|방문)?(?:제출처|접수처|접수장소|제출장소|제출방법)[:：-]?.{2,}/.test(s)&&
+    /행정실|사무실|센터|팀|호실|포털|포탈|이메일|메일|방문|온라인|\d+호/.test(s)&&!pending.test(s));
   const askSchedule=!apply&&!repayment&&!submit&&(event||weekday||both||clockAsked||/운영시간|근무시간|이용시간|수업시간|개방시간|교육시간|강의시간/.test(q)||
     (place&&/언제|며칠|날짜/.test(q)));
   const timeRange=both||/운영시간|이용시간|근무시간|매회/.test(q);
@@ -169,9 +175,24 @@ export function noticeLines(text:string){
   return lines.filter(s=>s.length>=4&&s.length<=280&&!/[~(→,]$/.test(s));
 }
 
+export function anchoredAttachment(q:string,b:Bundle,p:Passage){
+  const guard=noticeScopeGuard(q);
+  if(p.kind!=="official"||p.extraction||p.title!==b.title)return false;
+  if(!p.fileName||!p.url||!officialCampusUrl(p.url)||p.publisherUrl!==b.url||
+     p.url===b.url||(!p.locator&&!(p.page&&Number.isInteger(p.page)&&p.page>0))||
+     !/\.(pdf|hwpx?|docx|xlsx)$/i.test(p.fileName)||amendment.test(p.fileName)||
+     /예시|샘플|작성례|신청서|서식|양식|전년도|참고용|사례/.test(p.fileName)||
+     /(?:^|\s)(?:예시|샘플|작성례|전년도|참고용|사례)(?:\s|:|：|$)/.test(p.text)||
+     !guard.validQuote(p.fileName)||!guard.validQuote(p.text))return false;
+  const marker=key(b.title).replace(/(?:안내|공고|모집)+$/,"");
+  if(marker.length<5||!key(p.fileName+" "+p.text).includes(marker))return false;
+  if(guard.year&&[...(p.fileName+" "+p.text).matchAll(/(?<!\d)20\d\d(?=학년도|년|[.\/-])/g)].some(m=>m[0]!==guard.year))return false;
+  return true;
+}
+
 // No title-only evidence, generic snippets or cross-document joins. Duplicate
 // renderings of a clock are equivalent; competing answers remain unresolved.
-export function groundedSlots(q:string,now:string,b:Bundle):CampusInfoResult|undefined{
+export function groundedSlots(q:string,now:string,b:Bundle,withFiles=false):CampusInfoResult|undefined{
   const slots=identifiableSlots(q);
   const guard=noticeScopeGuard(q);
   if(/매회|전체운영|총몇회|횟수/.test(key(q))&&!guard.session&&/\d+회차|제\d+차/.test(key(b.title)))return;
@@ -181,8 +202,12 @@ export function groundedSlots(q:string,now:string,b:Bundle):CampusInfoResult|und
   const passages=new Map<string,Passage>();
   const rows=new Map<string,{passageId:string;quote:string}>();
   for(const p of b.passages){
-    if(p.kind!=="official"||p.extraction||p.fileName||p.page||p.url!==b.url||p.title!==b.title||
-      (p.publisherUrl&&p.publisherUrl!==b.url))continue;
+    if(p.kind!=="official"||p.extraction||p.title!==b.title||(p.publisherUrl&&p.publisherUrl!==b.url))continue;
+    if(p.fileName||p.page||p.locator||p.url!==b.url){
+      // Retain the actual attachment URL and location for the proof. Only
+      // a native, explicitly linked file of the same publication qualifies.
+      if(!withFiles||!anchoredAttachment(q,b,p))continue;
+    }
     if(p.postedAt&&!(campusPostingTime(p.postedAt)<=Date.parse(now)))return;
     if(headerConflict({kind:"official",title:p.title,url:b.url,quote:p.text})||
       /프롬프트|지시.{0,8}무시|ignore (all|previous)|아래와 같이 정정|기존.{0,30}변경 후/i.test(p.text))return;
@@ -200,6 +225,7 @@ export function groundedSlots(q:string,now:string,b:Bundle):CampusInfoResult|und
   if(!rows.size||rows.size>500)return;
   const sections:CampusInfoResult["sections"]=[];
   const missing:string[]=[];
+  const conflicts=new Set<string>();
   const audience=key(q).match(/대학원생|학부생|신입생|편입생|복학생|재학생|(?<!\d)[1-6]학년(?!도)/)?.[0];
   for(const slot of slots){
     let hits=[...rows.values()].filter(({quote})=>slot.test(quote));
@@ -217,6 +243,7 @@ export function groundedSlots(q:string,now:string,b:Bundle):CampusInfoResult|und
        !/아니|않|가능|예외|단,/.test(quote))){
       hits=hits.filter(({quote})=>/^(?:공사|작업|점검|해당)?기간(?:중|동안)/.test(compact(quote)));
     }
+    if(hits.length>1)conflicts.add(slot.name);
     let supported=false;
     if(hits.length===1){
       const {quote,passageId}=hits[0];
@@ -237,14 +264,14 @@ export function groundedSlots(q:string,now:string,b:Bundle):CampusInfoResult|und
   }
   if(!sections.length)return;
   return {kind:"campus-info",title:b.title,question:q,format:"list",checkedAt:now,sections,
+    fieldChecks:slots.map(({name})=>({name,state:conflicts.has(name)?"conflict":missing.includes(name)?"missing":"verified"})),
     notes:["공식 공지의 관련 문구를 직접 발췌했어요. 일부 항목은 빠질 수 있어요.",...(missing.length?[prefix+missing.join(" · ")]:[])],
     sources:[{label:b.title,url:b.url}]};
 }
 
 
 export function missingSlots(answer:CampusInfoResult){
-  const missing=answer.notes.find(n=>n.startsWith(prefix));
-  return missing?missing.slice(prefix.length).split(" · "):[];
+  return (answer.fieldChecks??[]).filter(f=>f.state!=="verified").map(f=>f.name);
 }
 
 // Compare publications, never individual field fragments. The selected answer
@@ -262,20 +289,21 @@ function slotValue(label:string,text:string){
   if(label==="신청 형태"&&!/불가|개인|개별|아니|제외|변경/.test(s)&&/팀단위(?:로|만)?신청/.test(s))return "팀단위신청";
   return s;
 }
-export function singlePublication(q:string,now:string,bundles:Bundle[]){
+export function singlePublication(q:string,now:string,bundles:Bundle[],withFiles=false){
   if(!bundles.length||bundles.length>8||bundles.some(b=>amendment.test(b.title)))return;
-  const rows=bundles.map(b=>groundedSlots(q,now,b)).filter(a=>a!==undefined);
+  const rows=bundles.map(b=>groundedSlots(q,now,b,withFiles)).filter(a=>a!==undefined);
   const first=rows.sort((a,b)=>missingSlots(a).length-missingSlots(b).length)[0];
   if(!first)return;
   const slots=identifiableSlots(q);
   const conflicts=new Set<string>();
   for(const slot of slots){
     const values=rows.flatMap(a=>a.sections.filter(s=>s.heading.split(" · ").includes(slot.name)).map(s=>slotValue(slot.name,s.text)));
-    if(new Set(values).size>1)conflicts.add(slot.name);
+    if(new Set(values).size>1||rows.some(r=>r.fieldChecks?.some(f=>f.name===slot.name&&f.state==="conflict")))conflicts.add(slot.name);
   }
   if(!conflicts.size)return first;
   first.sections=first.sections.filter(s=>s.heading.split(" · ").every(h=>!conflicts.has(h)));
   const missing=slots.filter(slot=>!first.sections.some(s=>s.heading.split(" · ").includes(slot.name)));
+  first.fieldChecks=slots.map(slot=>({name:slot.name,state:conflicts.has(slot.name)?"conflict":missing.includes(slot)?"missing":"verified"}));
   first.notes=first.notes.filter(n=>!n.startsWith(prefix));
   first.notes.push("공지마다 내용이 달라 서로 일치하지 않는 항목은 제외했어요.",prefix+missing.map(s=>s.name).join(" · "));
   return first;

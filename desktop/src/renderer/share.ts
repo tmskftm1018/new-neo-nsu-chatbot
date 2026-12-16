@@ -6,10 +6,11 @@ export function shareText(item: HistoryItem) {
   const result = item.result;
   const lines = [
     result.title,
-    "자료 확인 " + new Date(result.checkedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (한국 시간)",
+    (result.kind==="campus-info"&&result.storedOnly?"질문 시각 ":"자료 확인 ") + new Date(result.checkedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (한국 시간)",
   ];
   const related = result.kind === "campus-info" ? relatedGuide(result) : undefined;
   if (result.kind === "campus-info") {
+    if(result.scopeLabel&&result.scopeLabel!==result.title)lines.push(result.scopeLabel);
     for (const section of result.sections) lines.push(section.heading + " · " + sectionText(section));
     if (result.followUp) lines.push(result.followUp);
     if (related) lines.push(relatedCopy.title, relatedCopy.help);
@@ -68,7 +69,7 @@ export function shareText(item: HistoryItem) {
   });
   const {intro,limits}=presentNotes(notes);
   lines.push(...intro,...limits);
-  if (sources.size) lines.push("", "공식 자료", ...sources);
+  if (sources.size) lines.push("", result.kind==="campus-info"&&result.storedOnly&&!result.sections.length?"저장된 관련 공지":"공식 자료", ...sources);
   return lines.join("\n");
 }
 

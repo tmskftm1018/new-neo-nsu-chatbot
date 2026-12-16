@@ -1,3 +1,4 @@
+import { fixtureEmail } from "./synthetic-contact.mts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {completeSchoolAnswer} from "../src/answer-completion.ts";
@@ -128,7 +129,7 @@ test("the notice path only updates an unresolved item with a verified quotation"
 });
 test("contact details are omitted in prompts without losing eligible facts on the same page",async()=>{
   const f=fixture();
-  f.ctx.documents=[doc(fee+" 문의 담당자 contact@example.org")];
+  f.ctx.documents=[doc(fee+" 문의 담당자 " + fixtureEmail)];
   await completeSchoolAnswer(f.ctx);
   assert.doesNotMatch(f.prompts[0],/contact@example/);
   assert.ok(f.prompts[0].includes(fee));

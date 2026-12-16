@@ -1,0 +1,67 @@
+<svg width="1600" height="900" viewBox="0 0 1600 900" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="1600" height="900" rx="0" fill="#0C1425"/>
+<text x="72" y="68" font-size="24" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#92BBFF" text-anchor="start">NEW NEO    /    남서울대 공지 질의응답 평가</text>
+<text x="1528" y="68" font-size="22" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1" text-anchor="end">2026. 12. 16.     •     Gemini 3.5 Flash Lite</text>
+<text x="70" y="150" font-size="53" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">핵심 항목 정답률이 18.75%에서 81.25%로 올랐습니다</text>
+<text x="74" y="205" font-size="26" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1" text-anchor="start">학사·장학·일반·비교과에서 2문항씩 선정해 문항당 두 가지 사실을 학교 원문과 대조했습니다.</text>
+<rect x="70" y="253" width="940" height="455" rx="24" fill="#15243B"/>
+<rect x="1030" y="253" width="500" height="455" rx="24" fill="#15243B"/>
+<text x="108" y="315" font-size="30" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">핵심 항목 16개 채점 결과</text>
+<rect x="628" y="294" width="18" height="18" rx="4" fill="#54DFBD"/>
+<text x="655" y="312" font-size="21" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#B8C9E1" text-anchor="start">정답</text>
+<rect x="740" y="294" width="18" height="18" rx="4" fill="#FF907F"/>
+<text x="767" y="312" font-size="21" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#B8C9E1" text-anchor="start">오답</text>
+<rect x="852" y="294" width="18" height="18" rx="4" fill="#425B7B"/>
+<text x="879" y="312" font-size="21" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#B8C9E1" text-anchor="start">미확인</text>
+<text x="108" y="385" font-size="28" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">일반 Gemini</text>
+<text x="969" y="385" font-size="33" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#54DFBD" text-anchor="end">18.75%</text>
+<rect x="108" y="408" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="162" y="408" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="216" y="408" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="270" y="408" width="49" height="43" rx="6" fill="#FF907F"/>
+<rect x="324" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="378" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="432" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="486" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="540" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="594" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="648" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="702" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="756" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="810" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="864" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="918" y="408" width="49" height="43" rx="6" fill="#425B7B"/>
+<text x="108" y="490" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1" text-anchor="start">정답 3개     ·     오답 1개     ·     미확인 12개</text>
+<text x="108" y="545" font-size="28" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">New Neo</text>
+<text x="969" y="545" font-size="33" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#54DFBD" text-anchor="end">81.25%</text>
+<rect x="108" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="162" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="216" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="270" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="324" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="378" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="432" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="486" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="540" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="594" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="648" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="702" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="756" y="568" width="49" height="43" rx="6" fill="#54DFBD"/>
+<rect x="810" y="568" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="864" y="568" width="49" height="43" rx="6" fill="#425B7B"/>
+<rect x="918" y="568" width="49" height="43" rx="6" fill="#425B7B"/>
+<text x="108" y="650" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1" text-anchor="start">정답 13개     ·     오답 0개     ·     미확인 3개</text>
+<text x="1070" y="315" font-size="30" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">평균 처리 시간</text>
+<text x="1070" y="385" font-size="26" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">일반 Gemini</text>
+<text x="1490" y="385" font-size="30" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="end">1.78초</text>
+<rect x="1070" y="407" width="420" height="28" rx="6" fill="#425B7B"/>
+<rect x="1070" y="407" width="149.2575" height="28" rx="6" fill="#92BBFF"/>
+<text x="1070" y="510" font-size="26" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">New Neo</text>
+<text x="1490" y="510" font-size="30" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="end">4.70초</text>
+<rect x="1070" y="532" width="420" height="28" rx="6" fill="#425B7B"/>
+<rect x="1070" y="532" width="394.5375" height="28" rx="6" fill="#92BBFF"/>
+<text x="1070" y="626" font-size="21" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1" text-anchor="start">호출 간격 대기를 뺀 평균 추정치</text>
+<text x="1070" y="669" font-size="24" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">일반 1.77초   /   New Neo 3.29초</text>
+<text x="73" y="779" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE" text-anchor="start">오답은 공지와 모순된 핵심 항목만 셌습니다. 8문항에서 관찰된 오답 0건이 전체 환각률 0%를 뜻하지는 않습니다.</text>
+<text x="73" y="829" font-size="21" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1" text-anchor="start">일반은 검색 없는 API, New Neo는 학교 자료 검색과 검증을 사용했습니다. 서버 오류는 각 1회였고 일반의 무응답 1건은 미확인에 포함했습니다.</text>
+</svg>

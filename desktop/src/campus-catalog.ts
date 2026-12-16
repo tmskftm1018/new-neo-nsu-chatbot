@@ -1,3 +1,4 @@
+import {intentOf} from "./turn-plan.ts";
 import { indexedOriginalFirst, sameIndexedOriginalBody } from "./indexed-original-priority.ts";
 import { completeStoredNoticeListing, verifiedStoredNoticeBody } from "./campus-stored-original.ts";
 import { measureCampusCoverage } from "./campus-catalog-coverage.ts";
@@ -193,7 +194,7 @@ export async function scanBoard(board: Board, signal: AbortSignal, list = source
 }
 
 function recentEnough(detail: Detail | undefined, entry: NsuEntry, period: number) {
-  return detail?.modified === entry.modified && Date.now() - Date.parse(detail.fetchedAt) < period &&
+  return detail?.modified === entry.modified && ageIsFresh(detail.fetchedAt,Date.now(),period) &&
     !detail.document?.attachmentResults?.some(file => (file.state === "unsupported" && isStructuredFile(file.name)) ||
       (file.pdfPageCount && file.scannedPages === undefined && file.state !== "limit" && (file.pagesRead ?? 0) < file.pdfPageCount));
 }
@@ -465,6 +466,75 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     return summary(catalog);
   }
 
+  // Archive-only requests never call the list, detail or provider clients.
+  // Only indexed first-party documents with matching versions may be used.
+  async function savedLinks(topic:string,signal:AbortSignal){
+    const tokens=noticeAnchors(topic).map(t=>t.replace(/(?:이나|나)$/,"")).filter(term=>term.length>=2&&!/^(?:자료|저장|공지|확인|최근|최신|어디|언제|방법|발급|신청|자격|대상|서류|보고|뽑아|진행됐어)$/.test(term));
+    // Older parser versions and title-only listings may still guide the
+    // student to a public page. They cannot establish any of its facts.
+    if(!tokens.length||/https?:|@|\d{6,}|학번|명단|개인정보|비공개/.test(topic))return [];
+    const data=await load();
+    signal.throwIfAborted();
+    const admission=/정시|수시|대입|입학처|입시|모집\s*요강/.test(topic)&&!/대학원/.test(topic);
+    const guarded=admission||relatedDepartments(topic).length||/도서관|생활관|기숙사|(?:일반|학사|장학|비교과)\s*(?:공지|게시판)/.test(topic);
+    const allowed=new Set(noticeScope(admission?"입학처 "+topic:topic).boards.map(b=>b.id));
+    const guard=noticeScopeGuard(topic);
+    const stage=topic.match(/정시|수시/)?.[0];
+    const actions=[...new Set(topic.match(/신청|제출|모집|등록|발급|수강|신고|취소|연장/g)??[])];
+    const minimum=tokens.length===1&&/^(?:복학|휴학|전과|편입|수시|정시|졸업)$/.test(tokens[0])?2:3;
+    const ranked=data.listings.filter(l=>boardById.has(l.boardId)&&(!guarded||allowed.has(l.boardId))).flatMap(l=>l.entries
+      .filter(e=>e.boardId===l.boardId&&Number.isSafeInteger(e.id)&&e.id>0&&!e.linkedNotice&&
+        typeof e.title==="string"&&!/명단|비공개|비밀글/.test(e.title)&&(!stage||e.title.includes(stage))&&
+        tokens.some(t=>compact(e.title).includes(compact(t)))&&guard.validTitle(e.title)&&
+        (!guard.term||academicTerm(e.title,true)?.semester===guard.term.semester)&&
+        campusPostingTime(e.posted)<=Date.now()&&(guard.year?e.title.includes(guard.year)||e.posted.startsWith(guard.year):
+          Date.now()-campusPostingTime(e.posted)<366*86400000))
+      .map(e=>({e,weight:tokens.reduce((v,t)=>v+(compact(e.title).includes(compact(t))?t.length:0),0)})))
+      .filter(r=>r.weight>=minimum&&(allowed.has(r.e.boardId)||r.weight>=5))
+      .sort((a,b)=>b.weight-a.weight||Number(allowed.has(b.e.boardId))-Number(allowed.has(a.e.boardId))||newest(a.e,b.e));
+    // Match the requested action as well as the topic. A passing mention
+    // of a student group in an unrelated announcement is not a service link.
+    const strongest=ranked[0]?.weight;
+    const primary=ranked.filter(r=>r.weight===strongest);
+    const exact=primary.filter(({e})=>actions.some(a=>tokens.some(t=>compact(e.title)
+      .replace(/(?:제?\d+차|추가|연장|정정|수정|재공고)/g,"").includes(compact(t+a)))));
+    const targeted=primary.filter(({e})=>actions.some(a=>compact(e.title).includes(a)));
+    const shortlist=exact.length?exact:targeted.length?targeted:primary;
+    const seen=new Set<string>();
+    return shortlist.filter(({e})=>{
+      const key=compact(e.title.replace(/^\[공지\]\s*/,""));
+      if(seen.has(key))return false;
+      seen.add(key);return true;
+    }).slice(0,3).map(({e})=>({label:e.title,url:entryUrl(e)}));
+  }
+
+  async function savedNotices(topic:string,signal:AbortSignal){
+    signal.throwIfAborted();
+    const data=await load();
+    signal.throwIfAborted();
+    const {boards}=noticeScope(topic);
+    const allowed=new Set(boards.map(b=>b.id));
+    const guard=noticeScopeGuard(topic);
+    const hits:{bundle:Bundle;fetchedAt:string}[]=[];
+    const now=Date.now();
+    for(const listing of data.listings){
+      if(!allowed.has(listing.boardId))continue;
+      for(const entry of listing.entries){
+        if(entry.boardId!==listing.boardId||entry.linkedNotice||!guard.validTitle(entry.title))continue;
+        const detail=data.details[keyOf(entry)];
+        const doc=detail?.document;
+        if(!doc||!doc.bodyRead||doc.retryAttachments||doc.bodyOnly||detail.textOnlyScans||
+            !recentEnough(detail,entry,45*86400000)||doc.entry.title!==entry.title||
+            doc.entry.id!==entry.id||doc.entry.boardId!==entry.boardId||doc.entry.modified!==entry.modified||
+            doc.entry.posted!==entry.posted||campusPostingTime(entry.posted)>now||
+            doc.bundle.htmlVersion!==htmlVersion||doc.bundle.url!==entryUrl(entry)||
+            doc.bundle.title!==entry.title||!guard.validBundle(doc.bundle))continue;
+        hits.push({bundle:doc.bundle,fetchedAt:detail.fetchedAt});
+      }
+    }
+    return hits;
+  }
+
   async function direct(url: string, signal: AbortSignal) {
     const found = htmlNoticeLocation(url) ?? noticeLocation(url);
     if (!found) return undefined;
@@ -561,10 +631,12 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     }
     if(trace)trace.indexedWithBody+=storedCorpus.size;
     const now=Date.now();
-    if(options?.verifyCachedBody && options.accepts && !recent && historicalQuestion(options.intent??scopeQuestion,now)){
+    const stable=!recent&&!unifiedBudget&&!options?.exclude?.size&&!options?.periodOrder&&
+      !intentOf(intent).current&&!statusQuery.test(intent)&&!/운영|휴무|공지\s*목록|실시간|신청|등록|접수|공고일/.test(intent);
+    if(options?.verifyCachedBody && options.accepts && stable){
       const listings=boards.map(board=>catalog.listings.find(row=>row.boardId===board.id));
-      const fresh=listings.every(l=>l && !l.incomplete && !l.lastAttemptFailed &&
-        l.restricted===0 && ageIsFresh(l.checkedAt,now,cachedListingFor));
+      const fresh=listings.every(l=>l && completeStoredNoticeListing(l,now,cachedListingFor)&&
+        l.entries.every(e=>e.boardId===l.boardId));
       if(fresh){
         const entries=listings.flatMap(l=>l!.entries);
         const eligible=entries.filter(e=>validTitle(e.title)&&options.accepts!(e)&&!options.exclude?.has(entryUrl(e)));
@@ -572,12 +644,14 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
         const matches=eligible.filter(e=>!narrowed||narrowed(e));
         // Be conservative about an amendment in these fresh scoped listings,
         // including one whose title did not pass the ordinary ranker.
-        if(matches.length===1&&!entries.some(e=>revisionTitle.test(e.title)
+        if(matches.length===1&&!revisionTitle.test(matches[0].title)&&!entries.some(e=>revisionTitle.test(e.title)
           && guard.validTitle(e.title) && (!years.length||years.some(y=>e.title.includes(y)||e.posted.startsWith(y))))){
           const [entry]=matches;
           const detail=catalog.details[keyOf(entry)];
           const doc=detail?.document;
-          if(doc?.bodyRead && !doc.bodyOnly && !doc.retryAttachments && !doc.attachments && !entry.linkedNotice &&
+          if(doc?.bodyRead && doc.entry.id===entry.id && doc.entry.boardId===entry.boardId &&
+            doc.bundle.url===entryUrl(entry) && doc.bundle.title===entry.title && doc.entry.modified===entry.modified &&
+            !doc.bodyOnly && !doc.retryAttachments && !doc.attachments && !entry.linkedNotice &&
             doc.bundle.htmlVersion===htmlVersion && doc.entry.title===entry.title && doc.entry.posted===entry.posted &&
             ageIsFresh(detail.fetchedAt,now,freshFor) && recentEnough(detail,entry,freshFor) &&
             campusPostingTime(entry.posted)<now && guard.validBundle(doc.bundle) && !doc.bundle.notices.length){
@@ -651,13 +725,38 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
       return scoped(e)||(!guard.named&&!guard.term&&!guard.libraryRegular&&
         lexicalAnchors.length>0&&anchorHits(e.title,lexicalAnchors)>=Math.min(options?.accepts?1:2,lexicalAnchors.length));
     }
+    // Consult a fully covered board first. A single verified original
+    // can avoid a redundant list call. A keyword hit alone never can.
+    const storedGroups=new Set<Board[]>();
+    const readyInGroup=(group:Board[])=>{
+      if(!stable||!desired.length||options?.listCandidates||!options?.preferNamed||!options.accepts||
+          group.some(b=>isHtmlBoard(b)))return false;
+      const covered=group.map(b=>catalog.listings.find(l=>l.boardId===b.id));
+      if(!covered.every(l=>l&&completeStoredNoticeListing(l,now,cachedListingFor)&&
+          l.entries.every(e=>e.boardId===l.boardId)))return false;
+      const entries=covered.flatMap(l=>l!.entries);
+      if(entries.some(e=>revisionTitle.test(e.title)&&guard.validTitle(e.title)&&
+          lexicalAnchors.some(term=>compact(e.title).includes(compact(term)))))return false;
+      const relevant=entries.filter(relevantPrimary);
+      if(relevant.length!==1||revisionTitle.test(relevant[0].title))return false;
+      const listed=relevant[0];
+      const original=verifiedStoredNoticeBody({listed,asOf:now,window:freshFor,canonical:entryUrl(listed),
+        detail:catalog.details[keyOf(listed)],titleOk:validTitle,bundleOk:guard.validBundle});
+      return Boolean(original&&!moreEvidence([original]));
+    };
     const remote=await parallel(queriedGroups,2,async group=>{
+      if(readyInGroup(group)){
+        storedGroups.add(group);
+        if(run)run.stats.reusedLists=(run.stats.reusedLists??0)+1;
+        // Indexed rows already participate below. Do not label them live.
+        return [];
+      }
       try{return (await lookup(group,keyword)).filter(e=>inGroup(e,group));}
       catch{signal.throwIfAborted();return null;}
     });
     const matches=new Map(remote.flatMap(rows=>rows??[]).map(row=>[keyOf(row),row]));
     const pickedGroups=queriedGroups.map((group,index)=>({group,index,rows:remote[index]}))
-      .filter(({group,rows})=>rows!==null&&!rows.some(relevantPrimary)&&
+      .filter(({group,rows})=>!storedGroups.has(group)&&rows!==null&&!rows.some(relevantPrimary)&&
         (!storedMatches.some(e=>inGroup(e,group))||statusQuery.test(intent)));
     if(alternative&&!options?.listCandidates&&!options?.periodOrder){
       for(const {group} of pickedGroups.slice(0,2)){
@@ -945,11 +1044,17 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     const lost = ranked.length - bundles.length;
     const errors = remote.filter(rows => rows === null).length;
     const notes = [
+      storedGroups.size ? "최근 확인한 학교 목록과 저장된 공식 본문을 사용했어요." : "",
       expanded ? "첫 후보에 필요한 항목이 없어 다른 공지를 더 찾아봤어요." : "",
       bundles.length ? "남서울대 공개 게시판에서 관련 원문 " + bundles.length + "건을 읽었어요." : "남서울대 공개 게시판에서 이 질문에 쓸 원문을 확보하지 못했어요.",
       lost ? "후보 " + lost + "건은 본문과 첨부를 확인하지 못했어요." : "",
       errors ? "일부 학교 게시판의 실시간 검색 응답을 받지 못했어요." : "",
     ];
+    if(storedGroups.size&&bundles.length){
+      const reused=new Set(indexed.filter(([id,e])=>!matches.has(id)&&
+        [...storedGroups].some(group=>inGroup(e,group))).map(([,e])=>entryUrl(e)));
+      bundles.forEach((b,i)=>{if(reused.has(b.url))bundles[i]={...b,notices:[...new Set([...b.notices,notes[0]])]};});
+    }
     return { bundles, more, note: notes.filter(Boolean).join(" "), recentPosts };
   }
 
@@ -997,7 +1102,7 @@ export function createCampusCatalog(directory: string | undefined, reader: Reade
     signal.throwIfAborted();
     return body;
   }
-  return { refresh, refreshHtmlBodyHints, direct, search, latest, coverage, storedHistoricalOriginal, status: async () => summary(await load()) };
+  return { refresh, refreshHtmlBodyHints, savedLinks, savedNotices, direct, search, latest, coverage, storedHistoricalOriginal, status: async () => summary(await load()) };
 }
 
 export type CampusCatalog = ReturnType<typeof createCampusCatalog>;

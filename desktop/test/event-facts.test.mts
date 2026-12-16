@@ -1,3 +1,4 @@
+import { fixturePhone } from "./synthetic-contact.mts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readEventFacts} from "../src/event-facts.ts";
@@ -37,7 +38,7 @@ test("refuse future, untrusted, unreviewed, or conflicting notice candidates",as
     assert.equal(await run(body,q,t),undefined);
   assert.equal(await run(body,q,title,{},{more:true}),undefined);
   assert.equal(await run(body,q,title,{},{bundles:[bundle(body),bundle(body.replace("25","32"))]}),undefined);
-  assert.equal(await run("담당자 010 0000 0000 정원 15명"),undefined);
+  assert.equal(await run("담당자 " + fixturePhone(" ") + " 정원 15명"),undefined);
 });
 test("reject wrong short year, exact day and session even on an official site",()=>{
   const rule=noticeScopeGuard("2026년 9월 7일 전시해설 3차 공지 내용");

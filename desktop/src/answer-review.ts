@@ -32,6 +32,8 @@ export function checkedRefs(refs: EvidenceRef[], passages: Map<string, Passage>,
   return uniqueProofs(
     refs.flatMap((ref) => {
       const e = checkRef(ref, passages);
+      if(e?.kind==="official"&&e.fileName&&guard.year&&
+        [...e.fileName.matchAll(/(?<!\d)20\d\d(?=\s*(?:학년도|년|[-_]))/g)].some(m=>m[0]!==guard.year))return [];
       if (!e || (e.kind === "official" && (!sameTerm(question, e) || !guard.validTitle(e.title) ||
         !guard.validQuote(e.quote)))) return [];
       // A translation is model output, not an additional source of facts.

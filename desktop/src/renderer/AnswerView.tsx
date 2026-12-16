@@ -36,13 +36,13 @@ function AgencyAnswer({guide, choose, only}: {guide?: AgencyGuide; choose:Choose
   </section>;
 }
 
-function AnswerHeader({ title, checkedAt, scope }: { title: string; checkedAt: string; scope?: string }) {
+function AnswerHeader({ title, checkedAt, scope, storedOnly }: { title: string; checkedAt: string; scope?: string; storedOnly?:boolean }) {
   return <header className="answer-header">
     <div className="answer-byline"><Icon name="spark"/>New Neo</div>
     <h2>{title}</h2>
     <div className="answer-meta">
       {scope && scope !== title && <span className="answer-scope">{scope}</span>}
-      <span><Icon name="clock"/>자료 확인 <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))}</time> (한국 시간)</span>
+      <span><Icon name="clock"/>{storedOnly?"질문 시각":"자료 확인"} <time dateTime={checkedAt}>{stamp.format(new Date(checkedAt))}</time> (한국 시간)</span>
     </div>
   </header>;
 }
@@ -209,7 +209,7 @@ export function CampusAnswer({ result, choose, open, followUp }: {
   </>;
 
   return <section className="results answer-view" aria-label="학교 질문 답변">
-    <AnswerHeader title={result.title} checkedAt={result.checkedAt} scope={result.scopeLabel} />
+    <AnswerHeader title={result.title} checkedAt={result.checkedAt} scope={result.scopeLabel} storedOnly={result.storedOnly} />
     <AnswerNotes notes={notes.intro} />
     {message && !related && <EmptyAnswer {...message} />}
     {agencyFirst && <AgencyAnswer guide={result.agencyGuide} choose={choose} only/>}
@@ -245,7 +245,7 @@ export function CampusAnswer({ result, choose, open, followUp }: {
       </li>)}</ul>
     </section>}
     {remaining.length > 0 && <details className="answer-details answer-sources" open={empty && !result.agencyGuide && !related}>
-      <summary>{related ? "함께 살펴본 자료" : result.agencyGuide?"확인한 학교 자료":"확인한 공식 자료"} <span>{remaining.length}건</span></summary>
+      <summary>{result.storedOnly&&empty?"저장된 관련 공지":related ? "함께 살펴본 자료" : result.agencyGuide?"확인한 학교 자료":"확인한 공식 자료"} <span>{remaining.length}건</span></summary>
       <ul>{remaining.map(source => <li key={source.url}><button onClick={() => open(source.url)}>{source.label}<span className="desktop-only-arrow" aria-hidden="true"> ↗</span></button></li>)}</ul>
     </details>}
   </section>;
