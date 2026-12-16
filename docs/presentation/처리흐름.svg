@@ -22,8 +22,8 @@
 <rect x="70" y="505" width="448" height="172" rx="18" fill="#15243B"/>
 <rect x="96" y="531" width="5" height="32" rx="2" fill="#92BBFF"/>
 <text x="115" y="558" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">질문을 항목별로 구분</text>
-<text x="96" y="610" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">예를 들어 계절학기 한도를</text>
-<text x="96" y="645" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">학기당 한도와 누적 한도로 나눕니다.</text>
+<text x="96" y="610" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">국가장학금 신청 마감과</text>
+<text x="96" y="645" font-size="23" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">서류 제출 마감을 구분합니다.</text>
 <path d="M531 591h30m-11 -11l11 11l-11 11" fill="none" stroke="#92BBFF" stroke-width="4"/><rect x="576" y="505" width="448" height="172" rx="18" fill="#15243B"/>
 <rect x="602" y="531" width="5" height="32" rx="2" fill="#92BBFF"/>
 <text x="621" y="558" font-size="31" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">근거 검색과 추가 조사</text>
@@ -37,5 +37,5 @@
 <rect x="70" y="732" width="1460" height="2" rx="0" fill="#425B7B"/>
 <text x="72" y="797" font-size="27" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#54DFBD">첫 수집 기록</text>
 <text x="287" y="797" font-size="27" font-family="Malgun Gothic, sans-serif" font-weight="700" fill="#F2F7FE">게시판 45곳 응답     ·     목록 1,024건 저장     ·     검색용 본문 769건     ·     AI 사전 분석 1건</text>
-<text x="72" y="854" font-size="22" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">2026년 12월 16일 첫 실행 기준입니다. 별도 8문항 성능 비교는 주간 수집 기능을 추가하기 전에 진행했습니다.</text>
+<text x="72" y="854" font-size="22" font-family="Malgun Gothic, sans-serif" font-weight="400" fill="#B8C9E1">2026년 12월 16일 첫 실행 기준입니다. 이후 새 질문 8개로 비교할 때는 기준 공지 2건의 사전 분석이 끝난 상태였습니다.</text>
 </svg>
